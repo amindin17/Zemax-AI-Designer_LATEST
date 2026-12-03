@@ -59,7 +59,8 @@ python -m system_design fringes
 ```
 
 Open `output/interferometer/fringe_sweeps.csv` for fringe pitch, optical
-path differences, beam overlap, visibility and centre intensity. The
+path lengths and differences at the camera centre, beam overlap, visibility
+and centre intensity. The
 dual-band intensity column assumes equal source powers and equal
 detector response. With Matplotlib installed, the script also writes
 `output/interferometer/fringe_sweeps.png`. Each sweep plot shows the

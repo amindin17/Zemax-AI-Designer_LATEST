@@ -1,8 +1,8 @@
-# Zemax AI Designer MVP
+# Zemax AI Designer
 
 Define an optical system in Python, check its geometry offline, and build it in
 Ansys Zemax OpticStudio. Start with the singlet, then copy it to make your own
-design. The same commands run from PyCharm's terminal or PowerShell.
+design, or edit a staged copy of an open lens. The same commands run from PyCharm's terminal or PowerShell.
 
 ## Get started
 
@@ -51,6 +51,8 @@ Run `python -m system_design check DESIGN` for a preview, then
 |---|---|---|---|
 | `singlet` | Sequential | Three fields and wavelengths through a single N-BK7 lens | [GUI exercises](docs/learn_zemax_opticstudio.pdf) |
 | `relay_4f` | Sequential | A 1× inverted image with two 40 mm N-BK7 lenses and a marked Fourier plane | [Python design](my_designs/relay_4f.py) |
+| `achromatic_relay` | Sequential | A 1× broadband relay using two cemented doublets | [Python design](my_designs/achromatic_relay.py) |
+| `broadband_singlet_relay` | Sequential | A JSON recipe for the singlet comparison at the same three wavelengths | [JSON recipe](my_designs/broadband_singlet_relay.json) |
 | `optos_slo` | Sequential | Two scanners, a 4f relay and an ellipsoidal mirror conjugating the galvo and eye pupil | [SLO geometry and pupil scan](docs/optos_slo.md) |
 | `polygon_scanner` | Non-sequential | Whole-wheel rotation, a slit, a 4f relay, a 2× objective and detector flux | [Polygon configurations](docs/polygon_nsc.md) |
 | `interferometer` | Non-sequential | A Michelson with a coherent camera and angle, Z and thickness sweeps at 850 and 1300 nm | [Interferometer and fringes](docs/interferometer.md) |
@@ -72,6 +74,29 @@ relay optimiser use standalone OpticStudio and write their results to
 `output/`. The fringe export runs offline and writes a CSV. Install
 `matplotlib` in your project interpreter to generate the fringe figure too.
 
+## Edit, measure and compare
+
+Run `my_interrupt.py` with Interactive Extension enabled to insert parts
+into a staged copy of the open lens. Review the changes and save the result
+under a new filename.
+
+```powershell
+python -m system_design analyze singlet --field 1 --wave 2
+python -m system_design analyze achromatic_relay --diffraction
+python -m system_design sweep-relay --plan
+python -m system_design sweep-relay
+python -m system_design check my_designs/broadband_singlet_relay.json
+```
+
+For output formats, Windows checks, and the JSON recipe format, see the
+[workflow guide](docs/workflows.md).
+
+## Open a saved reference model
+
+The `reference_models/` folder holds the uploaded Optos SLO, polygon scanner
+and 4f relay prescriptions. Open them directly in OpticStudio to inspect
+the saved layout. New builds and reports go to `output/`.
+
 ## Develop a design
 
 1. Copy `my_designs/singlet.py` to `my_designs/my_design.py`.
@@ -84,14 +109,6 @@ relay optimiser use standalone OpticStudio and write their results to
 4. Run `python -m system_design check my_design`, then
    `python -m system_design build my_design`. Confirm the named surfaces and
    ray checkpoints in OpticStudio.
-**4b. Number of polygon configurations.** Find the sentence "The polygon command creates three native configurations." and replace it:
-**4c. Document `interrupt`.** Add this new section directly above the `## Develop a design` heading:
-5. (optional): Create the new file `tests/test_interrupt.py`
-
-Right-click the `tests` folder in PyCharm, choose **New → Python File**, name it `test_interrupt`, and paste this in. It runs without OpticStudio and checks the input parsing and validation.
-
-<llm-snippet-file>tests/test_interrupt.py</llm-snippet-file>
-<llm-snippet-file>README.md</llm-snippet-file>
 
 An example with its own analysis can use `my_designs/<name>/design.py` and a
 companion module in the same folder. The CLI also accepts a path to a trusted
@@ -108,10 +125,12 @@ to expose it through the CLI.
 |---|---|
 | Optical layout and inputs | `my_designs/` |
 | Design-specific sweeps, fitting and reports | Next to that design, as in `my_designs/optos_slo/scan.py` |
-| Shared surface helpers and prescription validation | `system_design/surfaces.py` and `system_design/design.py` |
+| Reusable optics and their surface definitions | `system_design/optics.py` and `system_design/surfaces.py` |
+| Prescription and recipe validation | `system_design/design.py` and `system_design/recipes.py` |
 | Sequential build API and Lens Data Editor writes | `system_design/lens_builder.py` |
 | Non-sequential objects and editor writes | `system_design/nsc.py` |
-| Shared ray checks, apertures, fields and wavelengths | `system_design/analysis.py` and `system_design/settings.py` |
+| Ray tracing and image-quality reporting | `system_design/analysis.py` and `system_design/report.py` |
+| Aperture, fields and wavelengths | `system_design/settings.py` |
 | OpticStudio connection and file operations | `system_design/session.py` |
 
 Run the offline checks after editing shared code.
@@ -123,10 +142,3 @@ python -m unittest discover -s tests
 
 For a worked design edit and reusable component, see the
 [two-page developer manual](docs/zemax_user_manual.pdf).
-
-<!-- ... existing text ... -->
-## Add optics to the system you already have open
-
-1. In OpticStudio, save a backup and click **Programming → Interactive Extension**.
-2. Open `my_interrupt.py`, list the optics in `EDITS`, and press Run.
-3. Read the plan in the Run window, type `y` and press Enter.

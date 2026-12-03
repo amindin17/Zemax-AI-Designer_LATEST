@@ -1,10 +1,8 @@
 """Add optics to the system that is open in OpticStudio. Press the green Run arrow.
 
-1. In OpticStudio, open your lens and use File > Save As to make a backup (there is no undo).
-2. Click Programming > Interactive Extension. It should say "Waiting for connection".
-   (With "Auto Close on Disconnect" ticked, click it again before every run.)
-3. Edit the EDITS list below and run this file.
-4. Read the plan in the Run window, type y and press Enter.
+1. Open a sequential lens in millimetres and enable Interactive Extension.
+2. Edit the EDITS list below and run this file. The changes go to a secondary copy.
+3. Read the preview. Type y to save a new lens file, then open that file to see the layout.
 
 before=      the surface number, or its Comment text, that the optic goes in front of
 gap_before=  mm from the previous surface to the optic (leave out to centre it)
@@ -14,8 +12,9 @@ turn=        for mirrors: "+y", "-y", "+x" or "-x", the local direction the beam
 from system_design.interrupt import apply, place, search_catalog
 from system_design.optics import *  # noqa: F403  (all the parts: singlet, fold_mirror, thorlabs, ...)
 
-ASK_FIRST = True   # show the plan and wait for "y" before changing anything
-SAVE_AS = None     # e.g. "output/my_folded_system.zmx" to save the result
+ASK_FIRST = True     # Show the changes and wait for "y" before saving
+PREVIEW_ONLY = False  # True previews the copy and then discards it
+SAVE_AS = None        # New filename, or use a unique name under output/edits/
 
 # To browse a vendor catalogue instead of editing, set e.g. ("THORLABS", 50) and run.
 # The second value is the focal length in mm (None lists everything). Nothing is changed.
@@ -53,25 +52,4 @@ EDITS = [
 if __name__ == "__main__":
     if SEARCH_CATALOG:
         raise SystemExit(search_catalog(*SEARCH_CATALOG))
-    raise SystemExit(apply(EDITS, ask_first=ASK_FIRST, save_as=SAVE_AS))
-
-
-# current errors:
-#
-# C:\Users\adin\PycharmProjects\Zemax-AI-Designer\.venv\Scripts\python.exe C:\Users\adin\PycharmProjects\Zemax-AI-Designer\my_interrupt.py
-# Connecting to OpticStudio (Programming > Interactive Extension must say 'Waiting')...
-# Connected to: C:\Users\adin\PycharmProjects\Zemax-AI-Designer\output\relay_4f.zmx
-#
-# Looking up THORLABS LA1050 in the lens catalogue...
-# Error: THORLABS has no lens called 'LA1050'. Use SEARCH_CATALOG in my_interrupt.py to list them.
-#
-# Process finished with exit code 1
-#
-# C:\Users\adin\PycharmProjects\Zemax-AI-Designer\.venv\Scripts\python.exe C:\Users\adin\PycharmProjects\Zemax-AI-Designer\my_interrupt.py
-# Connecting to OpticStudio (Programming > Interactive Extension must say 'Waiting')...
-# Connected to: C:\Users\adin\PycharmProjects\Zemax-AI-Designer\output\relay_4f.zmx
-#
-# Looking up THORLABS 354280-A in the lens catalogue...
-# Error: THORLABS has no lens called '354280-A'. Use SEARCH_CATALOG in my_interrupt.py to list them.
-#
-# Process finished with exit code 1
+    raise SystemExit(apply(EDITS, ask_first=ASK_FIRST, save_as=SAVE_AS, preview_only=PREVIEW_ONLY))

@@ -2,18 +2,12 @@
 
 import unittest
 from types import SimpleNamespace
-# ... existing code ...
+
+from system_design.interrupt import _plan, place
 from system_design.optics import (
     apochromat_triplet, catalog_lens, even_asphere_lens, fold_mirror, group, plano_convex,
     relay_doublet, right_angle_prism, scan_mirror, singlet,
 )
-# ... existing code ...
-from system_design.interrupt import _plan, place
-from system_design.optics import (
-    apochromat_triplet, even_asphere_lens, fold_mirror, group, plano_convex,
-    relay_doublet, right_angle_prism, scan_mirror, singlet,
-)
-
 
 
 def row(comment="", thickness=0.0, material=""):
@@ -88,7 +82,6 @@ class OpticsTests(unittest.TestCase):
     def test_lens_after_a_mirror_is_turned_round(self):
         folded = FakeLDE([row("object", 1e10), row("stop", 10.0), row("m", -30.0, "MIRROR"),
                           row("plane", -30.0), row("image")])
-        # ... existing code ...
         step = _plan(folded, place(singlet(focal_length=50), before=4))
         self.assertLess(step.rows[0].radius, 0)
         self.assertLess(step.previous_thickness, 0)
@@ -110,8 +103,6 @@ class OpticsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "group"):
             group(lens, 10, singlet(focal_length=50))
 
-
-# ... existing code ...
 
 if __name__ == "__main__":
     unittest.main()

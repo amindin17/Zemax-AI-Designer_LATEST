@@ -195,6 +195,9 @@ def calculate_sweeps(pixels: list[float]):
                     "sampled_visibility_in_overlap": ((peak - trough)/(peak + trough)
                                                      if peak + trough else None),
                     "center_intensity_au": intensity(beams, 0.0, wave),
+                    "reference_opl_mm_at_center": ref.path_at_center,
+                    "front_opl_mm_at_center": front.path_at_center,
+                    "back_opl_mm_at_center": back.path_at_center,
                 })
             # A detector that integrates over both bands adds their intensities.
             combined = sum(row["center_intensity_au"] for row in records) / len(records)

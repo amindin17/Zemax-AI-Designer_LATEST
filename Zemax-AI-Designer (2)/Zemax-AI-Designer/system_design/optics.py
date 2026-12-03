@@ -9,17 +9,16 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
+from system_design.settings import _num
 from system_design.surfaces import INF, CircularAperture, Surface, biconvex_lens, coordinate_break, surface
 
 
-# ... existing code ...
 __all__ = [
     "INF", "Optic", "singlet", "plano_convex", "cemented", "doublet", "asphere", "window",
     "ideal_lens", "marker", "group", "mirror", "fold_mirror", "scan_mirror", "right_angle_prism",
     "grating", "even_asphere_lens", "apochromat_triplet", "relay_doublet", "relay_1to1", "scan_lens",
     "catalog_lens", "thorlabs", "edmund",
 ]
-# ... existing code ...
 
 N_BK7_INDEX = 1.5168  # N-BK7 at 587.6 nm, used to work out radii from a focal length
 
@@ -39,14 +38,27 @@ class Optic:
         """Path length inside the optic, from its first surface to its last."""
         return sum(abs(row.thickness) for row in self.rows[:-1])
 
+    def with_gap(self, air_after_mm: float) -> "Optic":
+        """Return this optic followed by the given physical distance in air."""
+        gap = _num("air_after_mm", air_after_mm)
+        if gap < 0:
+            raise ValueError("air_after_mm must be 0 or more.")
+        if not self.rows:
+            raise ValueError(f"{self.name}: provide explicit lens surfaces for a prescription.")
+        last = replace(self.rows[-1], thickness=-gap if self.reflects else gap)
+        return replace(self, rows=(*self.rows[:-1], last))
+
+    def prescription_rows(self, direction: int = 1) -> tuple[Surface, ...]:
+        """Express the optic's rows in the incoming sequential coordinate frame."""
+        if not self.rows:
+            raise ValueError(f"{self.name}: provide explicit lens surfaces for a prescription.")
+        return tuple(orient_row(row, direction) for row in self.rows)
+
     def flipped(self) -> "Optic":
         """The same lens turned round, so light meets its last surface first."""
         if self.catalog:
             vendor, part, reverse = self.catalog
             return replace(self, name=f"{self.name} (flipped)", catalog=(vendor, part, not reverse))
-        if self.reflects or any(row.kind in ("coordinate_break", "grating") for row in self.rows):
-            raise ValueError(f"{self.name}: only lenses can be flipped.")
-        """The same lens turned round, so light meets its last surface first."""
         if self.reflects or any(row.kind in ("coordinate_break", "grating") for row in self.rows):
             raise ValueError(f"{self.name}: only lenses can be flipped.")
         rows, last = self.rows, len(self.rows) - 1
@@ -61,9 +73,20 @@ class Optic:
                 radius=source.radius if math.isinf(source.radius) else -source.radius,
                 coefficients=tuple(-term for term in source.coefficients),
                 material=inside.material if inside else "",
-                thickness=inside.thickness if inside else 0.0,
+                thickness=inside.thickness if inside else self.rows[-1].thickness,
             ))
         return Optic(name, tuple(flipped))
+
+
+def orient_row(row: Surface, direction: int) -> Surface:
+    """Convert a +Z row for a beam travelling along the local sequential -Z."""
+    if direction == 1:
+        return row
+    if row.kind == "coordinate_break":
+        return replace(row, thickness=-row.thickness, tilt_x=-row.tilt_x, tilt_y=-row.tilt_y)
+    radius = row.radius if math.isinf(row.radius) else -row.radius
+    return replace(row, radius=radius, thickness=-row.thickness,
+                   coefficients=tuple(-term for term in row.coefficients))
 
 
 def _positive(what: str, value) -> float:
@@ -219,7 +242,6 @@ def group(*parts, name="lens group") -> Optic:
 
 # ==== Mirrors, prisms and gratings ============================================
 
-# ... existing code ...
 def mirror(radius=INF, *, conic=0.0, fold_angle=0.0, axis="x", turn=None, clear_radius=None,
            name="mirror") -> Optic:
     """A reflecting surface.
@@ -265,14 +287,6 @@ def scan_mirror(scan_angle=0.0, *, fold_angle=45.0, turn=None, axis="x", clear_r
         surface(INF, 0.0, "MIRROR", name, aperture=_aperture(clear_radius)),
         coordinate_break(name=f"{name} tilt out", **{tilt: tilt_out}),
     ), reflects=True)
-# ... existing code ...
-def scan_lens(*, name="scan lens") -> Optic:
-    """The SF1 meniscus from Scanning mirror.zmx. There it sits 20 mm after the
-    scan mirror and focuses about 150 mm away."""
-    return singlet(r1=-_radius(1.633981379999999844e-02), r2=-_radius(2.432322428299999936e-02),
-                   thickness=7.0, glass="SF1", clear_radius=20.0, name=name)
-
-
 # ==== Stock lenses from OpticStudio's vendor catalogues ========================
 
 def catalog_lens(vendor, part, *, flipped=False, name=None) -> Optic:

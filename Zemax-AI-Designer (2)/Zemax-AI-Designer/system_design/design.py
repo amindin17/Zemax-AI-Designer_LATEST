@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
+from system_design.optics import Optic
 from system_design.settings import (
     APERTURE_ALIASES,
     INFINITE_OBJECT_DISTANCE,
@@ -85,17 +86,27 @@ class CheckedDesign:
 
 def _flatten(items, label: str = "surfaces"):
     for index, item in enumerate(_items(label, items), start=1):
-        if isinstance(item, Surface):
+        if isinstance(item, (Surface, Optic)):
             yield item
         elif isinstance(item, (list, tuple)):
             yield from _flatten(item, f"{label} entry {index}")
         else:
-            raise ValueError(f"{label} entry {index} must be a surface, got {item!r}. "
+            raise ValueError(f"{label} entry {index} must be a surface or optic, got {item!r}. "
                              "Use helpers such as surface(), stop() or lens().")
 
 
+def _prescription_rows(items):
+    direction = 1
+    for item in _flatten(items):
+        rows = item.prescription_rows(direction) if isinstance(item, Optic) else (item,)
+        for row in rows:
+            yield row
+            if row.material.strip().upper() == "MIRROR":
+                direction = -direction
+
+
 def prepare_prescription(design: Design) -> Prescription:
-    rows = tuple(_flatten(design.surfaces))
+    rows = tuple(_prescription_rows(design.surfaces))
     if not rows:
         raise ValueError("surfaces is empty. Add at least one surface, e.g. stop().")
 

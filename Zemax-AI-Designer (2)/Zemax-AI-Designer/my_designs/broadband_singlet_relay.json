@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "title": "Broadband singlet relay, 1x inverted",
+  "object_distance_mm": 38.316360,
+  "aperture_value": 6.0,
+  "field_type": "object_height",
+  "fields": [0.0, 1.0, 2.0],
+  "wavelengths_um": [0.4861, 0.5876, 0.6563],
+  "primary_wavelength": 2,
+  "ray_check_at": ["Fourier plane", "image"],
+  "parts": [
+    {"type": "stop", "name": "aperture stop"},
+    {"type": "singlet", "name": "lens 1", "focal_length": 40.0, "thickness": 5.0,
+     "design_index": 1.5168, "air_after_mm": 38.316360},
+    {"type": "marker", "name": "Fourier plane", "air_after_mm": 38.316360},
+    {"type": "singlet", "name": "lens 2", "focal_length": 40.0, "thickness": 5.0,
+     "design_index": 1.5168, "air_after_mm": 38.316360}
+  ]
+}

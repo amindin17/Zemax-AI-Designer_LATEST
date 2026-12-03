@@ -21,7 +21,8 @@ class CommandLineTests(unittest.TestCase):
     def test_list_and_check_include_both_opticstudio_modes(self):
         listing, _ = self.command("list")
         preview, _ = self.command("check")
-        for name in ("singlet", "relay_4f", "optos_slo", "polygon_scanner", "interferometer"):
+        for name in ("singlet", "relay_4f", "optos_slo", "polygon_scanner", "interferometer",
+                     "achromatic_relay", "broadband_singlet_relay"):
             with self.subTest(design=name):
                 self.assertIn(name, listing)
                 self.assertIn(f"Checking {name}", preview)
@@ -58,3 +59,21 @@ class CommandLineTests(unittest.TestCase):
                                     expected_status=1)
         self.assertIn("save_as must end in .zmx or .zos", error)
         build.assert_not_called()
+
+    def test_json_recipe_uses_the_sequential_build_entry_point(self):
+        with patch("system_design.__main__.run", return_value=0) as build:
+            self.command("build", "my_designs/broadband_singlet_relay.json", "--mode", "standalone")
+        args, options = build.call_args
+        self.assertEqual(args[0].save_as, "output/broadband_singlet_relay.zmx")
+        self.assertEqual(options["mode"], "standalone")
+
+    def test_analyze_loads_a_reference_lens_and_passes_named_planes(self):
+        lens = Path("reference_models/relay_4f.zmx")
+        with patch("system_design.__main__.ZemaxSession") as connect, \
+                patch("system_design.report.export_report", return_value=0) as export:
+            self.command("analyze", str(lens), "--from", "Fourier plane", "--to", "image")
+        connect.assert_called_once_with("standalone")
+        session = connect.return_value.__enter__.return_value
+        session.load.assert_called_once_with(lens)
+        self.assertEqual(export.call_args.kwargs["first"], "Fourier plane")
+        self.assertEqual(export.call_args.kwargs["last"], "image")

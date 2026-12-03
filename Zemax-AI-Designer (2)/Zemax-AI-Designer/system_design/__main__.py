@@ -16,13 +16,14 @@ from system_design.session import VALID_MODES, ZemaxSession
 DESIGNS_DIR = PROJECT_ROOT / "my_designs"
 POLYGON_PATH = DESIGNS_DIR / "polygon_scanner.py"
 INTERFEROMETER_PATH = DESIGNS_DIR / "interferometer" / "design.py"
+NONSEQUENTIAL_PATHS = (POLYGON_PATH, INTERFEROMETER_PATH)
 DEFAULT_OPTOS_ANGLES = (-3.0, 0.0, 3.0)
 
 
 def _examples() -> dict[str, Path]:
     # Small designs are single files. Designs with companion analyses get a folder.
-    examples = {path.stem: path for path in DESIGNS_DIR.glob("*.py")
-                if not path.name.startswith("_")}
+    examples = {path.stem: path for path in DESIGNS_DIR.iterdir()
+                if path.suffix in (".py", ".json") and not path.name.startswith("_")}
     examples.update({path.parent.name: path for path in DESIGNS_DIR.glob("*/design.py")
                      if not path.parent.name.startswith("_")})
     return dict(sorted(examples.items(), key=lambda item: item[0].casefold()))
@@ -30,18 +31,23 @@ def _examples() -> dict[str, Path]:
 
 def _design_path(selection: str) -> Path:
     path = Path(selection).expanduser()
-    if path.suffix.lower() == ".py" and path.is_file():
+    if path.suffix.lower() in (".py", ".json") and path.is_file():
         return path.resolve()
     if len(path.parts) == 1:
-        name = path.stem if path.suffix.lower() == ".py" else path.name
+        name = path.stem if path.suffix.lower() in (".py", ".json") else path.name
         for label, example in _examples().items():
             if label.casefold() == name.casefold():
                 return example
     raise ValueError(f"Cannot find design {selection!r}. Run python -m system_design list "
-                     "or pass the path to a .py design file.")
+                     "or pass a Python design or JSON recipe path.")
 
 
 def _load_design(path: Path) -> Design:
+    if path.suffix.lower() == ".json":
+        from system_design.recipes import load_recipe
+
+        return load_recipe(path)
+
     # Import the prescription while leaving its __main__ block inactive.
     try:
         namespace = runpy.run_path(str(path), run_name="__zemax_design__")
@@ -118,7 +124,44 @@ def _check_or_build(path: Path, args: argparse.Namespace) -> int:
     return run(design, mode=args.mode, debug=args.debug)
 
 
+def _analyze(args: argparse.Namespace) -> int:
+    from system_design.lens_builder import write_prescription
+    from system_design.report import export_report, pupil_grid
+    from system_design.settings import apply_system_settings
+
+    pupil_grid(args.pupil_grid)
+    path = Path(args.design).expanduser()
+    if path.suffix.lower() in (".zmx", ".zos"):
+        if not path.is_file():
+            raise ValueError(f"Lens file does not exist: {path}")
+        design = None
+    else:
+        path = _design_path(args.design)
+        if path in NONSEQUENTIAL_PATHS:
+            raise ValueError("Select a sequential design. Use fringes for the Michelson model.")
+        design = validate(_load_design(path))
+    output = args.output_dir or PROJECT_ROOT / "output" / "analysis" / path.stem
+    with ZemaxSession("standalone") as session:
+        if design is None:
+            session.load(path)
+        else:
+            write_prescription(session, design.prescription)
+            apply_system_settings(session, design)
+        if args.configuration is not None:
+            mce = session.oss.MCE
+            if not 1 <= args.configuration <= int(mce.NumberOfConfigurations):
+                raise ValueError(f"Select a configuration from 1 to {mce.NumberOfConfigurations}.")
+            mce.SetCurrentConfiguration(args.configuration)
+            if mce.CurrentConfiguration != args.configuration:
+                raise RuntimeError(f"OpticStudio could not select configuration {args.configuration}.")
+        return export_report(session, output, first=args.first, last=args.last,
+                             samples_across=args.pupil_grid, field=args.field, wave=args.wave,
+                             diffraction=args.diffraction)
+
+
 def _parser() -> argparse.ArgumentParser:
+    from my_designs._relay_sensitivity import DEFAULT_SPANS
+
     parser = argparse.ArgumentParser(
         prog="python -m system_design",
         description="Build sequential and non-sequential designs in OpticStudio.",
@@ -127,9 +170,9 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="List the example designs.")
     check = commands.add_parser("check", help="Preview and validate designs without OpticStudio.")
-    check.add_argument("design", nargs="?", help="Example name or .py path. Omit to check all examples.")
+    check.add_argument("design", nargs="?", help="Example name or .py/.json file. Omit to check all examples.")
     build = commands.add_parser("build", help="Build a model and open it in OpticStudio.")
-    build.add_argument("design", help="Example name or .py path.")
+    build.add_argument("design", help="Example name or .py/.json file.")
     build.add_argument("--save-as", type=Path, help="Override the design's .zmx or .zos output path.")
     doctor = commands.add_parser("doctor", help="Test the OpticStudio connection without editing the model.")
     for command in (build, doctor):
@@ -156,9 +199,33 @@ def _parser() -> argparse.ArgumentParser:
     fringes.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "interferometer",
                          help="Destination for the CSV and figure (default: output/interferometer).")
 
-    return parser
-    return parser
+    analyze = commands.add_parser("analyze", aliases=["analyse"], help="Measure sequential spot size and optical path.")
+    analyze.add_argument("design", help="Design name, JSON recipe, or saved .zmx/.zos file.")
+    analyze.add_argument("--from", dest="first", help="First path surface number or comment (default: 1).")
+    analyze.add_argument("--to", dest="last", help="Last path surface number or comment (default: image).")
+    analyze.add_argument("--field", type=int, help="Field number. The CSV defaults to all fields.")
+    analyze.add_argument("--wave", type=int, help="Wavelength number. The CSV defaults to all wavelengths.")
+    analyze.add_argument("--configuration", type=int, help="Configuration number for a saved lens.")
+    analyze.add_argument("--diffraction", action="store_true", help="Export native FFT MTF, PSF and wavefront data.")
+    analyze.add_argument("--output-dir", type=Path, help="Report folder (default: output/analysis/<design>).")
 
+    sweep = commands.add_parser("sweep-relay", help="Rank the 4f relay's alignment sensitivities.")
+    sweep.add_argument("--spacing-mm", type=float, default=DEFAULT_SPANS["spacing"],
+                       help="Lens 2 axial span (default: ±%(default)g mm).")
+    sweep.add_argument("--defocus-mm", type=float, default=DEFAULT_SPANS["defocus"],
+                       help="Image plane span (default: ±%(default)g mm).")
+    sweep.add_argument("--decenter-mm", type=float, default=DEFAULT_SPANS["decenter"],
+                       help="Lens 2 Y span (default: ±%(default)g mm).")
+    sweep.add_argument("--tilt-deg", type=float, default=DEFAULT_SPANS["tilt"],
+                       help="Lens 2 X tilt span (default: ±%(default)g degrees).")
+    sweep.add_argument("--steps", type=int, default=3, help="Odd number of samples per perturbation (default: 3).")
+    sweep.add_argument("--plan", action="store_true", help="Print the sweep cases offline.")
+    sweep.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "relay_sensitivity",
+                       help="Report folder (default: output/relay_sensitivity).")
+    for command in (analyze, sweep):
+        command.add_argument("--pupil-grid", type=int, default=11, help="Odd pupil grid width (default: 11).")
+
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -167,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "list":
             for name, path in _examples().items():
-                mode = "non-sequential" if path in (POLYGON_PATH, INTERFEROMETER_PATH) else "sequential"
+                mode = "non-sequential" if path in NONSEQUENTIAL_PATHS else "sequential"
                 print(f"{name:<18} {mode}")
             return 0
 
@@ -192,10 +259,16 @@ def main(argv: list[str] | None = None) -> int:
 
             return export(args.output_dir)
 
-        if args.command == "build":
-            return _check_or_build(_design_path(args.design), args)
+        if args.command in ("analyze", "analyse"):
+            return _analyze(args)
 
-            return export(args.output_dir)
+        if args.command == "sweep-relay":
+            from my_designs._relay_sensitivity import sweep
+
+            spans = dict(spacing=args.spacing_mm, defocus=args.defocus_mm, decenter=args.decenter_mm,
+                         tilt=args.tilt_deg)
+            return sweep(args.output_dir, spans, steps=args.steps, samples_across=args.pupil_grid,
+                         plan_only=args.plan)
 
         if args.command == "build":
             return _check_or_build(_design_path(args.design), args)

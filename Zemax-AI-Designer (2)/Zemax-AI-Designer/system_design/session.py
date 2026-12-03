@@ -4,6 +4,7 @@ from __future__ import annotations
 import atexit
 import math
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,27 @@ def _to_bool(value: Any) -> bool:
         return bool(value)
     except (TypeError, ValueError):
         return False
+
+
+def find_surface(lde, target) -> int:
+    count = int(lde.NumberOfSurfaces)
+    if isinstance(target, str) and target.strip().isdigit():
+        target = int(target)
+    if isinstance(target, int) and not isinstance(target, bool):
+        index = target
+    elif isinstance(target, str):
+        wanted = target.strip().casefold()
+        matches = [i for i in range(count) if str(lde.GetSurfaceAt(i).Comment).strip().casefold() == wanted]
+        if not matches:
+            raise ValueError(f"No surface has the comment {target!r}. Check the Comment column, or use its number.")
+        if len(matches) > 1:
+            raise ValueError(f"Surfaces {matches} all have the comment {target!r}. Use a surface number instead.")
+        index = matches[0]
+    else:
+        raise ValueError(f"Use a surface number or Comment text, got {target!r}.")
+    if not 1 <= index <= count - 1:
+        raise ValueError(f"{target!r}: pick a surface from 1 to {count - 1} ({count - 1} is the image).")
+    return index
 
 
 class ZemaxSession:
@@ -206,6 +228,22 @@ class ZemaxSession:
         return pd.DataFrame(self.surface_table()).set_index("surface")
 
     # ---- files ------------------------------------------------------------
+    @contextmanager
+    def copy_system(self):
+        """Work on a secondary copy of the connected OpticStudio system."""
+        original = self._require_oss()
+        copy = original.copy_system()
+        if copy.SystemID == original.SystemID:
+            raise ZemaxSessionError("OpticStudio did not return a separate system for staging.")
+        try:
+            yield copy
+        finally:
+            try:
+                if not copy.close(saveifneeded=False):
+                    warnings.warn("OpticStudio could not close the staged copy.", stacklevel=2)
+            except Exception as exc:
+                warnings.warn(f"Could not close the staged copy: {exc}", stacklevel=2)
+
     def new(self) -> None:
         """Start a fresh sequential system, protecting unsaved work in the GUI."""
         oss = self._require_oss()
@@ -236,10 +274,14 @@ class ZemaxSession:
         full = Path(path).expanduser().resolve()
         if not full.is_file():
             raise FileNotFoundError(f"Lens file not found: {full}")
-        self._require_oss().load(str(full))
-
-    def save(self, path: str | Path | None = None) -> None:
         oss = self._require_oss()
+        oss.load(str(full))
+        if not oss.SystemFile or Path(oss.SystemFile).resolve() != full:
+            raise ZemaxSessionError(f"OpticStudio could not load {full}.")
+
+    def save(self, path: str | Path | None = None, *, system=None) -> None:
+        connected = self._require_oss()
+        oss = connected if system is None else system
         if path:
             full = Path(path).expanduser().resolve()  # OpticStudio needs absolute paths
             full.parent.mkdir(parents=True, exist_ok=True)
