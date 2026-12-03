@@ -8,18 +8,30 @@ from __future__ import annotations
 import math
 import shutil
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from system_design.configurations import (
+    ConfiguredMirror,
+    configure_mirrors,
+    is_coordinate_break,
+    preserve_configuration,
+    select_configuration,
+    travel_sign,
+)
 from system_design.design import PROJECT_ROOT, resolve_save_path
 from system_design.lens_builder import _write_surface
-from system_design.optics import Optic, orient_row
+from system_design.optics import MirrorPose, Optic, orient_row
 from system_design.session import ZemaxSession, ZemaxSessionError, find_surface
+from system_design.settings import _num
 from system_design.surfaces import INF, Surface
 
 INFINITE = 1e9
+ASPHERE_OPERANDS = {"PRAM", *(f"PAR{i}" for i in range(1, 9))}
+GEOMETRY_OPERANDS = ASPHERE_OPERANDS | {"THIC", "CRVT"}
 
 
 @dataclass(frozen=True)
@@ -27,44 +39,62 @@ class Placement:
     optic: Optic
     before: int | str
     gap_before: float | None = None
+    poses: tuple[MirrorPose, ...] = ()
 
 
-def place(optic: Optic, *, before: int | str, gap_before: float | None = None) -> Placement:
+def place(
+    optic: Optic, *, before: int | str, gap_before: float | None = None,
+    mechanical_angles_deg: Iterable[float] | None = None,
+    fold_angles_deg: Iterable[float] | None = None,
+) -> Placement:
     """Put `optic` in front of surface `before` (its number, or the text in its Comment column).
 
     gap_before: mm from the previous surface to the optic's first surface.
                 Leave it out to centre the optic in the existing gap.
-    Surfaces after the optic stay where they were.
+    mechanical_angles_deg: galvo offsets about the nominal fold.
+    fold_angles_deg: mirror tilt angles along the nominal fold direction.
     """
     if not isinstance(optic, Optic):
         raise ValueError("place() needs an optic first, e.g. place(singlet(focal_length=50), before=4).")
     if gap_before is not None and (isinstance(gap_before, bool) or not isinstance(gap_before, (int, float))
                                    or not math.isfinite(gap_before) or gap_before < 0):
         raise ValueError(f"gap_before must be 0 or more mm, got {gap_before!r}.")
-    return Placement(optic, before, gap_before)
+    if mechanical_angles_deg is None and fold_angles_deg is None:
+        return Placement(optic, before, gap_before)
+    if mechanical_angles_deg is not None and fold_angles_deg is not None:
+        raise ValueError("Select galvo offsets or alternate fold tilts for one optic.")
+    scan = mechanical_angles_deg is not None
+    nominal = optic.mirror_pose
+    if nominal is None or scan != (nominal.scan_deg is not None):
+        raise ValueError("Use mechanical_angles_deg with scan_mirror(), or fold_angles_deg with fold_mirror().")
+    values = mechanical_angles_deg if scan else fold_angles_deg
+    if isinstance(values, (str, bytes)):
+        raise ValueError("Give mirror angles as a list in degrees, e.g. [-2, 0, 2].")
+    try:
+        angles = tuple(_num("mirror angle", value) for value in values)
+    except TypeError as exc:
+        raise ValueError("Give mirror angles as a list in degrees, e.g. [-2, 0, 2].") from exc
+    if not angles or len(set(angles)) != len(angles):
+        raise ValueError("Give at least one mirror angle and use each angle once.")
+    sign = -1 if nominal.fold_deg < 0 else 1
+    poses = tuple(replace(nominal, scan_deg=angle) if scan else replace(nominal, fold_deg=sign * angle)
+                  for angle in angles)
+    for pose in poses:
+        pose.tilts()
+    return Placement(optic.with_mirror_pose(nominal), before, gap_before, poses)
 
 
 @dataclass(frozen=True)
 class _Step:
     index: int
     name: str
-    rows: tuple
+    rows: tuple[Surface, ...]
     previous_thickness: float
     reflects: bool
     summary: str
 
 
 # ---- Reading the open system -------------------------------------------------
-
-def _is_break(row) -> bool:
-    return "coordinate" in str(row.TypeName).lower()
-
-
-def _travel_sign(lde, index: int) -> int:
-    """+1 if light moves along local +Z just before `index`, -1 after an odd number of mirrors."""
-    mirrors = sum(str(lde.GetSurfaceAt(i).Material).strip().upper() == "MIRROR" for i in range(1, index))
-    return -1 if mirrors % 2 else 1
-
 
 def _beam_direction(lde, index: int) -> str | None:
     """Global direction of travel at surface `index`, e.g. '-Y'. None if OpticStudio can't say."""
@@ -74,7 +104,7 @@ def _beam_direction(lde, index: int) -> str | None:
         return None
     if not ok:
         return None
-    sign = _travel_sign(lde, index)
+    sign = travel_sign(lde, index)
     direction = (sign * r13, sign * r23, sign * r33)
     axis = max(range(3), key=lambda i: abs(direction[i]))
     return f"{'+' if direction[axis] > 0 else '-'}{'XYZ'[axis]}"
@@ -88,7 +118,7 @@ def _plan(lde, placement: Placement) -> _Step:
     if optic.catalog and not optic.rows:
         raise ValueError(f"{optic.name}: the catalogue lens was not looked up yet.")
     index = find_surface(lde, placement.before)
-    sign = _travel_sign(lde, index)
+    sign = travel_sign(lde, index)
     gap = float(lde.GetSurfaceAt(index - 1).Thickness) * sign
     if not math.isfinite(gap) or abs(gap) >= INFINITE:
         raise ValueError(f"{optic.name}: the distance before surface {index} is infinite. Pick a later surface.")
@@ -257,7 +287,7 @@ def search_catalog(vendor, focal_length=None, tolerance_mm=2.0, *, debug: bool =
 def _flip(row, constants) -> None:
     """A mirror reverses the direction of travel, so later thicknesses and curvatures change sign."""
     row.Thickness = -float(row.Thickness)
-    if _is_break(row):
+    if is_coordinate_break(row):
         return
     radius = float(row.Radius)
     if math.isfinite(radius) and radius != 0.0:
@@ -273,7 +303,7 @@ def _apply_step(lde, step: _Step, constants) -> list[str]:
     if step.reflects:
         for i in range(step.index, int(lde.NumberOfSurfaces)):
             row = lde.GetSurfaceAt(i)
-            if _is_break(row):
+            if is_coordinate_break(row):
                 notes.append(f"Surface {i} is a coordinate break after {step.name}. Check its tilt in the layout.")
             _flip(row, constants)
     for offset in range(len(step.rows)):
@@ -302,6 +332,37 @@ def _geometry(row, constants) -> tuple:
     return float(row.Radius), float(row.Thickness), terms
 
 
+def _inserted_start(step: _Step, steps: list[_Step]) -> int:
+    return step.index + sum(len(other.rows) for other in steps if other.index < step.index)
+
+
+def _check_configuration_conflicts(lde, mce, steps: list[_Step]) -> None:
+    """Refuse an insertion whose geometry would be overridden by an existing operand."""
+    first_fold = min((step.index for step in steps if step.reflects), default=int(lde.NumberOfSurfaces))
+    gaps = {step.index - 1 for step in steps}
+    for i in range(1, int(mce.NumberOfOperands) + 1):
+        row = mce.GetOperandAt(i)
+        kind = str(row.Type)
+        if kind not in GEOMETRY_OPERANDS:
+            continue
+        surface = int(row.Param1)
+        if kind == "THIC":
+            conflict = surface in gaps or surface >= first_fold
+        else:
+            conflict = surface >= first_fold and (kind == "CRVT"
+                        or "even asph" in str(lde.GetSurfaceAt(surface).TypeName).lower())
+        if conflict:
+            raise ValueError(f"Existing {kind} operand {i} on surface {surface} controls geometry "
+                             "changed by this placement. Choose a different insertion point or lens.")
+
+    signs = [travel_sign(lde, step.index) for step in steps]
+    with preserve_configuration(mce):
+        for number in range(1, int(mce.NumberOfConfigurations) + 1):
+            select_configuration(mce, number)
+            if any(travel_sign(lde, step.index) != sign for step, sign in zip(steps, signs)):
+                raise ValueError(f"Configuration {number} changes beam direction before the insertion.")
+
+
 def _preview_changes(lde, previous: list[tuple], steps: list[_Step], constants) -> None:
     print("\nChanges on the staged copy (mm):")
     for index, original in enumerate(previous):
@@ -316,7 +377,7 @@ def _preview_changes(lde, previous: list[tuple], steps: list[_Step], constants) 
             print(f"  Surface {index} → {index + shift} ({row.Comment}): {', '.join(changes)}")
 
     for step in steps:
-        start = step.index + sum(len(other.rows) for other in steps if other.index < step.index)
+        start = _inserted_start(step, steps)
         for offset in range(len(step.rows)):
             row = lde.GetSurfaceAt(start + offset)
             print(f"  Added surface {start + offset}: {row.Comment} "
@@ -324,7 +385,7 @@ def _preview_changes(lde, previous: list[tuple], steps: list[_Step], constants) 
         if step.reflects:
             direction = _beam_direction(lde, start + len(step.rows))
             if direction:
-                print(f"  {step.name}: beam axis points along global {direction} after the fold.")
+                print(f"  {step.name}: downstream frame points near global {direction}.")
 
 
 def _save_copy(session: ZemaxSession, staged, output: Path) -> None:
@@ -344,7 +405,7 @@ def _save_copy(session: ZemaxSession, staged, output: Path) -> None:
 
 
 def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: bool = False,
-          debug: bool = False) -> int:
+          base_configuration: int | None = None, debug: bool = False) -> int:
     """Preview edits on an isolated copy and optionally save it as a new lens."""
     placements = list(placements)
     if not placements:
@@ -368,12 +429,20 @@ def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: boo
 
             print(f"Connected to: {model.name}")
             constants = zp.constants.Editors.LDE
+            configured = any(p.poses for p in placements)
+            base = base_configuration
+            if configured and base is None:
+                base = int(session.oss.MCE.CurrentConfiguration)
             with session.copy_system() as staged:
                 lde = staged.LDE
+                if base is not None:
+                    select_configuration(staged.MCE, base)
                 resolved = [replace(p, optic=_resolve(staged, p.optic, constants)) for p in placements]
                 steps = [_plan(lde, placement) for placement in resolved]
                 if len({step.index for step in steps}) != len(steps):
                     raise ValueError("Two optics are placed before the same surface. Run them one at a time.")
+                if configured:
+                    _check_configuration_conflicts(lde, staged.MCE, steps)
 
                 print("\nPlan:")
                 for number, step in enumerate(steps, start=1):
@@ -383,6 +452,14 @@ def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: boo
                 for step in sorted(steps, key=lambda s: s.index, reverse=True):
                     notes.extend(_apply_step(lde, step, constants))
                 _preview_changes(lde, previous, steps, constants)
+                if configured:
+                    mirrors = []
+                    for step, placement in zip(steps, resolved):
+                        if placement.poses:
+                            entry = _inserted_start(step, steps)
+                            mirrors.append(ConfiguredMirror(step.name, entry, travel_sign(lde, entry),
+                                                            placement.optic.mirror_pose, placement.poses))
+                    configure_mirrors(staged, mirrors, base, zp.constants.Editors)
                 for note in dict.fromkeys(notes):
                     print(f"Note: {note}")
                 if preview_only:

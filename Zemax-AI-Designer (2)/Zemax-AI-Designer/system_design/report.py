@@ -13,6 +13,12 @@ from system_design.analysis import (
     _ray,
     trace_normalized_rays,
 )
+from system_design.configurations import (
+    is_coordinate_break,
+    preserve_configuration,
+    read_mirror_pose,
+    select_configuration,
+)
 from system_design.session import ZemaxSession, find_surface
 
 MM_PER_UNIT = {"millimeters": 1.0, "centimeters": 10.0, "inches": 25.4, "meters": 1000.0}
@@ -34,7 +40,7 @@ def pupil_grid(samples_across: int) -> list[tuple[float, float]]:
 def spot_statistics(rays: list[TracedRay], mm_per_unit: float) -> dict:
     """Calculate a geometric RMS radius about the valid-ray centroid."""
     valid = [ray for ray in rays if ray.valid]
-    vignetted = sum(ray.error_code == 0 and ray.vignetted_at != 0 for ray in rays)
+    clipped_at = [ray.vignetted_at for ray in rays if ray.error_code == 0 and ray.vignetted_at != 0]
     rms = cx = cy = None
     if valid:
         cx = math.fsum(ray.x for ray in valid) / len(valid)
@@ -46,8 +52,9 @@ def spot_statistics(rays: list[TracedRay], mm_per_unit: float) -> dict:
         "centroid_x_mm": None if cx is None else cx * mm_per_unit,
         "centroid_y_mm": None if cy is None else cy * mm_per_unit,
         "valid_rays": len(valid),
-        "vignetted_rays": vignetted,
-        "failed_rays": len(rays) - len(valid) - vignetted,
+        "vignetted_rays": len(clipped_at),
+        "first_vignetted_surface": min(clipped_at, default=None),
+        "failed_rays": len(rays) - len(valid) - len(clipped_at),
         "pupil_pass_fraction": len(valid) / len(rays),
     }
 
@@ -59,7 +66,7 @@ def chief_path(session: ZemaxSession, first: int, last: int, wave: int,
     # Coordinate breaks change the frame. Consecutive physical intercepts
     # define each straight segment, including when the beam folds back.
     indices = [first, *(i for i in range(first + 1, last)
-                        if "coordinate" not in str(session.lde.GetSurfaceAt(i).TypeName).lower()), last]
+                        if not is_coordinate_break(session.lde.GetSurfaceAt(i))), last]
     points = [tuple(_ray(session, axis, i, *ray_args) for axis in ("RAGX", "RAGY", "RAGZ"))
               for i in indices]
     length = math.fsum(math.dist(a, b) for a, b in zip(points, points[1:]))
@@ -118,7 +125,9 @@ def measure_spots(
                 length, opl = chief_path(session, start, end, wave, field, scale) if chief.valid else (None, None)
                 result.update(path_first_surface=start, path_last_surface=end, geometric_path_mm=length,
                               optical_path_mm=opl, chief_valid=chief.valid, chief_error_code=chief.error_code,
-                              chief_vignetted_at=chief.vignetted_at)
+                              chief_vignetted_at=chief.vignetted_at,
+                              chief_x_mm=chief.x * scale if chief.valid else None,
+                              chief_y_mm=chief.y * scale if chief.valid else None)
             rows.append(result)
     return rows
 
@@ -148,16 +157,30 @@ def export_diffraction(session: ZemaxSession, output: Path, field: int, wave: in
 
 def export_report(session: ZemaxSession, output: Path, *, first=None, last=None,
                   samples_across: int = 11, field: int | None = None, wave: int | None = None,
-                  diffraction: bool = False) -> int:
+                  diffraction: bool = False, all_configurations: bool = False,
+                  mirror: str | None = None) -> int:
     if session.oss.Mode != "Sequential":
         raise ValueError("Use a sequential lens for this report. Use fringes for the Michelson model.")
-    start = 1 if first is None else find_surface(session.lde, first)
-    end = int(session.lde.NumberOfSurfaces) - 1 if last is None else find_surface(session.lde, last)
-    rows = measure_spots(session, samples_across=samples_across, field_number=field,
-                         wave_number=wave, path=(start, end))
-    path = output / "spot_and_path.csv"
-    write_rows(path, rows)
-    print(f"Saved {len(rows)} field/wavelength measurements to {path}")
-    if diffraction:
-        export_diffraction(session, output, field or 1, wave or _primary_wavelength(session))
+    mce = session.oss.MCE
+    configurations = (range(1, int(mce.NumberOfConfigurations) + 1) if all_configurations
+                      else (int(mce.CurrentConfiguration),))
+    rows = []
+    with preserve_configuration(mce):
+        for number in configurations:
+            select_configuration(mce, number)
+            start = 1 if first is None else find_surface(session.lde, first)
+            end = int(session.lde.NumberOfSurfaces) - 1 if last is None else find_surface(session.lde, last)
+            pose = {} if mirror is None else read_mirror_pose(session.oss, mirror)
+            measured = measure_spots(session, samples_across=samples_across, field_number=field,
+                                     wave_number=wave, path=(start, end))
+            rows.extend(dict(row, **pose) for row in measured)
+        path = output / "spot_and_path.csv"
+        write_rows(path, rows)
+        print(f"Saved {len(rows)} measurements across {len(configurations)} configuration(s) to {path}")
+        if diffraction:
+            for number in configurations:
+                select_configuration(mce, number)
+                folder = output / f"configuration_{number:03d}" if all_configurations else output
+                folder.mkdir(parents=True, exist_ok=True)
+                export_diffraction(session, folder, field or 1, wave or _primary_wavelength(session))
     return 0

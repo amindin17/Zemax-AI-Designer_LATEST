@@ -24,6 +24,24 @@ N_BK7_INDEX = 1.5168  # N-BK7 at 587.6 nm, used to work out radii from a focal l
 
 
 @dataclass(frozen=True)
+class MirrorPose:
+    """Signed fold tilt and optional galvo offset about one local axis."""
+
+    axis: str
+    fold_deg: float
+    scan_deg: float | None = None
+
+    def tilts(self) -> tuple[float, float]:
+        offset = self.scan_deg if self.scan_deg is not None else 0.0
+        return (_angle("entry tilt", self.fold_deg + offset),
+                _angle("exit tilt", self.fold_deg - offset))
+
+    @property
+    def command_deg(self) -> float:
+        return self.scan_deg if self.scan_deg is not None else self.fold_deg
+
+
+@dataclass(frozen=True)
 class Optic:
     """One optic: the Lens Data Editor rows it needs, in the order light meets them."""
 
@@ -31,7 +49,7 @@ class Optic:
     rows: tuple[Surface, ...]
     reflects: bool = False
     catalog: tuple[str, str, bool] | None = None  # (vendor, part number, flipped) for stock lenses
-
+    mirror_pose: MirrorPose | None = None
 
     @property
     def length_mm(self) -> float:
@@ -53,6 +71,22 @@ class Optic:
         if not self.rows:
             raise ValueError(f"{self.name}: provide explicit lens surfaces for a prescription.")
         return tuple(orient_row(row, direction) for row in self.rows)
+
+    def with_mirror_pose(self, pose: MirrorPose) -> "Optic":
+        """Place the reflector between two coordinate breaks at its vertex."""
+        optical_rows = [row for row in self.rows if row.kind != "coordinate_break"]
+        if len(optical_rows) != 1 or optical_rows[0].material != "MIRROR":
+            raise ValueError(f"{self.name} needs a single reflecting surface for mirror poses.")
+        reflector = optical_rows[0]
+        tilt = f"tilt_{_axis(pose.axis)}"
+        incoming, outgoing = pose.tilts()
+        rows = (
+            coordinate_break(name=f"{self.name} tilt in", **{tilt: incoming}),
+            replace(reflector, thickness=0.0),
+            coordinate_break(name=f"{self.name} tilt out", thickness=self.rows[-1].thickness,
+                             **{tilt: outgoing}),
+        )
+        return replace(self, rows=rows, mirror_pose=pose)
 
     def flipped(self) -> "Optic":
         """The same lens turned round, so light meets its last surface first."""
@@ -252,14 +286,9 @@ def mirror(radius=INF, *, conic=0.0, fold_angle=0.0, axis="x", turn=None, clear_
     """
     axis, fold_angle = _fold(fold_angle, axis, turn)
     reflector = surface(radius, 0.0, "MIRROR", name, conic, aperture=_aperture(clear_radius))
-    if fold_angle == 0:
-        return Optic(name, (reflector,), reflects=True)
-    tilt = f"tilt_{axis}"
-    return Optic(name, (
-        coordinate_break(name=f"{name} tilt in", **{tilt: fold_angle}),
-        reflector,
-        coordinate_break(name=f"{name} tilt out", **{tilt: fold_angle}),
-    ), reflects=True)
+    pose = MirrorPose(axis, fold_angle)
+    optic = Optic(name, (reflector,), reflects=True, mirror_pose=pose)
+    return optic.with_mirror_pose(pose) if fold_angle else optic
 
 
 def fold_mirror(angle=45.0, *, turn=None, axis="x", clear_radius=None, name="fold mirror") -> Optic:
@@ -279,14 +308,11 @@ def scan_mirror(scan_angle=0.0, *, fold_angle=45.0, turn=None, axis="x", clear_r
     The beam moves by twice the scan angle.
     """
     axis, fold = _fold(fold_angle, axis, turn)
-    tilt = f"tilt_{axis}"
-    tilt_in = _angle("fold_angle + scan_angle", fold + scan_angle)
-    tilt_out = _angle("fold_angle - scan_angle", fold - scan_angle)
-    return Optic(name, (
-        coordinate_break(name=f"{name} tilt in", **{tilt: tilt_in}),
-        surface(INF, 0.0, "MIRROR", name, aperture=_aperture(clear_radius)),
-        coordinate_break(name=f"{name} tilt out", **{tilt: tilt_out}),
-    ), reflects=True)
+    pose = MirrorPose(axis, fold, _angle("scan angle", scan_angle))
+    reflector = surface(INF, 0.0, "MIRROR", name, aperture=_aperture(clear_radius))
+    return Optic(name, (reflector,), reflects=True).with_mirror_pose(pose)
+
+
 # ==== Stock lenses from OpticStudio's vendor catalogues ========================
 
 def catalog_lens(vendor, part, *, flipped=False, name=None) -> Optic:

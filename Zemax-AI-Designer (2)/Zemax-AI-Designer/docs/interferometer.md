@@ -58,7 +58,9 @@ independent irradiances with its own spectral response.
 python -m system_design fringes
 ```
 
-Open `output/interferometer/fringe_sweeps.csv` for fringe pitch, optical
+Open `output/interferometer/interferometer_configurations.csv` to compare
+predicted overlap and optical path difference for each configuration number
+in the built model. Open `output/interferometer/fringe_sweeps.csv` for fringe pitch, optical
 path lengths and differences at the camera centre, beam overlap, visibility
 and centre intensity. The
 dual-band intensity column assumes equal source powers and equal

@@ -125,6 +125,7 @@ def _check_or_build(path: Path, args: argparse.Namespace) -> int:
 
 
 def _analyze(args: argparse.Namespace) -> int:
+    from system_design.configurations import select_configuration
     from system_design.lens_builder import write_prescription
     from system_design.report import export_report, pupil_grid
     from system_design.settings import apply_system_settings
@@ -148,15 +149,29 @@ def _analyze(args: argparse.Namespace) -> int:
             write_prescription(session, design.prescription)
             apply_system_settings(session, design)
         if args.configuration is not None:
-            mce = session.oss.MCE
-            if not 1 <= args.configuration <= int(mce.NumberOfConfigurations):
-                raise ValueError(f"Select a configuration from 1 to {mce.NumberOfConfigurations}.")
-            mce.SetCurrentConfiguration(args.configuration)
-            if mce.CurrentConfiguration != args.configuration:
-                raise RuntimeError(f"OpticStudio could not select configuration {args.configuration}.")
+            select_configuration(session.oss.MCE, args.configuration)
         return export_report(session, output, first=args.first, last=args.last,
                              samples_across=args.pupil_grid, field=args.field, wave=args.wave,
-                             diffraction=args.diffraction)
+                             diffraction=args.diffraction, all_configurations=args.all_configurations,
+                             mirror=args.mirror)
+
+
+def _add_mirror(args: argparse.Namespace) -> int:
+    from system_design.interrupt import apply, place
+    from system_design.optics import fold_mirror, scan_mirror
+
+    if args.kind == "galvo":
+        optic = scan_mirror(fold_angle=args.nominal_tilt_deg, turn=args.turn,
+                            clear_radius=args.clear_radius_mm, name=args.name or "scan mirror")
+        placement = place(optic, before=args.before, gap_before=args.gap_before_mm,
+                          mechanical_angles_deg=args.angles_deg)
+    else:
+        optic = fold_mirror(angle=args.nominal_tilt_deg, turn=args.turn,
+                            clear_radius=args.clear_radius_mm, name=args.name or "fold mirror")
+        placement = place(optic, before=args.before, gap_before=args.gap_before_mm,
+                          fold_angles_deg=args.angles_deg)
+    return apply([placement], ask_first=not args.yes, save_as=args.save_as, preview_only=args.preview,
+                 base_configuration=args.base_configuration, debug=args.debug)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -183,6 +198,22 @@ def _parser() -> argparse.ArgumentParser:
         angles.add_argument("--angle-deg", type=float, help="Use one mechanical polygon angle.")
         angles.add_argument("--angles-deg", type=_angle_list, help="Use several polygon angles, e.g. 0,-2,2.")
 
+    mirror = commands.add_parser("add-mirror", help="Stage a fold or galvo with optional mirror configurations.")
+    mirror.add_argument("kind", choices=("galvo", "fold"))
+    mirror.add_argument("--before", required=True, help="Insert before this surface number or comment.")
+    mirror.add_argument("--turn", choices=("+y", "-y", "+x", "-x"), default="+y", help="Nominal local fold direction.")
+    mirror.add_argument("--nominal-tilt-deg", type=float, default=45.0, help="Nominal mirror tilt (default: 45°).")
+    mirror.add_argument("--angles-deg", type=_angle_list,
+                        help="Galvo offsets or absolute fold tilts in mechanical degrees, e.g. --angles-deg=-2,0,2.")
+    mirror.add_argument("--base-configuration", type=int, help="Inherit from this configuration (default: active).")
+    mirror.add_argument("--gap-before-mm", type=float, help="Distance to the mirror (default: centred in the gap).")
+    mirror.add_argument("--clear-radius-mm", type=float, help="Circular clear radius at the mirror.")
+    mirror.add_argument("--name", help="Mirror comment to use in OpticStudio and in reports.")
+    mirror.add_argument("--save-as", type=Path, help="New .zmx or .zos file for the staged copy.")
+    confirmation = mirror.add_mutually_exclusive_group()
+    confirmation.add_argument("--preview", action="store_true", help="Inspect the staged copy and discard it.")
+    confirmation.add_argument("--yes", action="store_true", help="Save the new file without an interactive prompt.")
+
     scan = commands.add_parser("scan-optos", help="Trace the SLO pupil scan and write a CSV.")
     scan.add_argument("--csv", type=Path, default=PROJECT_ROOT / "output" / "optos_slo_scan.csv",
                       help="CSV destination (default: output/optos_slo_scan.csv).")
@@ -205,7 +236,11 @@ def _parser() -> argparse.ArgumentParser:
     analyze.add_argument("--to", dest="last", help="Last path surface number or comment (default: image).")
     analyze.add_argument("--field", type=int, help="Field number. The CSV defaults to all fields.")
     analyze.add_argument("--wave", type=int, help="Wavelength number. The CSV defaults to all wavelengths.")
-    analyze.add_argument("--configuration", type=int, help="Configuration number for a saved lens.")
+    configurations = analyze.add_mutually_exclusive_group()
+    configurations.add_argument("--configuration", type=int, help="Configuration number for a saved lens.")
+    configurations.add_argument("--all-configurations", action="store_true",
+                                help="Measure every native configuration in the lens.")
+    analyze.add_argument("--mirror", help="Configured mirror surface number or comment to report its angles.")
     analyze.add_argument("--diffraction", action="store_true", help="Export native FFT MTF, PSF and wavefront data.")
     analyze.add_argument("--output-dir", type=Path, help="Report folder (default: output/analysis/<design>).")
 
@@ -243,6 +278,9 @@ def main(argv: list[str] | None = None) -> int:
                 for key, value in session.info().items():
                     print(f"{key:>15}: {value}")
             return 0
+
+        if args.command == "add-mirror":
+            return _add_mirror(args)
 
         if args.command == "scan-optos":
             from my_designs.optos_slo.scan import run_scan

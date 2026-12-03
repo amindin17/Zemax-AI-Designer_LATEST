@@ -15,7 +15,7 @@ from my_designs._relay_sensitivity import DEFAULT_SPANS, plan_sweep, rank_sweep
 from system_design.analysis import TracedRay
 from system_design.design import PROJECT_ROOT, Design, validate
 from system_design.interrupt import apply, place
-from system_design.optics import fold_mirror, singlet
+from system_design.optics import fold_mirror, scan_mirror, singlet
 from system_design.recipes import load_recipe
 from system_design.report import chief_path, spot_statistics
 from system_design.session import ZemaxSession
@@ -48,15 +48,17 @@ def fake_write(row, surface, _constants):
 
 
 class StagedEditTests(unittest.TestCase):
-    def run_edit(self, directory, *, fail=False, preview=False, answer=True):
+    def run_edit(self, directory, *, fail=False, preview=False, answer=True, placement=None):
         source = directory / "source.zmx"
         source.write_bytes(b"original")
         destination = directory / "edited.zmx"
         original_rows = [editor_row("object", thickness=40.0), editor_row("image", radius=50.0)]
-        copied = SimpleNamespace(SystemID=2, LDE=FakeEditor(deepcopy(original_rows)), close=Mock(return_value=True))
+        mce = SimpleNamespace(NumberOfConfigurations=1, CurrentConfiguration=1, NumberOfOperands=0)
+        copied = SimpleNamespace(SystemID=2, LDE=FakeEditor(deepcopy(original_rows)),
+                                 close=Mock(return_value=True), MCE=deepcopy(mce))
         if fail:
             copied.LDE.InsertNewSurfaceAt = Mock(return_value=None)
-        original = SimpleNamespace(SystemID=1, SystemFile=str(source), Mode="Sequential",
+        original = SimpleNamespace(SystemID=1, SystemFile=str(source), Mode="Sequential", MCE=mce,
                                    LDE=FakeEditor(original_rows), copy_system=Mock(return_value=copied),
                                    SystemData=SimpleNamespace(Units=SimpleNamespace(LensUnits="Millimeters")))
 
@@ -73,7 +75,8 @@ class StagedEditTests(unittest.TestCase):
                 patch("system_design.interrupt._write_surface", fake_write), \
                 patch("system_design.interrupt._confirm", return_value=answer) as confirm, \
                 redirect_stdout(out), redirect_stderr(out):
-            status = apply([place(fold_mirror(), before="image")], save_as=destination, preview_only=preview)
+            edits = [placement or place(fold_mirror(), before="image")]
+            status = apply(edits, save_as=destination, preview_only=preview)
 
         self.assertEqual(source.read_bytes(), b"original")
         self.assertEqual(original.LDE.NumberOfSurfaces, 2)
@@ -108,6 +111,18 @@ class StagedEditTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(destination.read_bytes(), b"candidate")
             confirm.assert_called_once()
+
+    def test_galvo_is_configured_in_the_secondary_model_before_saving(self):
+        placement = place(scan_mirror(), before="image", mechanical_angles_deg=[-2, 0, 2])
+        with tempfile.TemporaryDirectory() as temporary, patch("system_design.interrupt.configure_mirrors") as configure:
+            status, destination, staged, _, _ = self.run_edit(Path(temporary), placement=placement)
+            self.assertEqual(status, 0)
+            self.assertTrue(destination.is_file())
+        model, mirrors, base, _ = configure.call_args.args
+        self.assertIs(model, staged)
+        self.assertEqual(base, 1)
+        self.assertEqual(mirrors[0].entry, 1)
+        self.assertEqual([p.scan_deg for p in mirrors[0].poses], [-2, 0, 2])
 
 
 class OpticalWorkflowTests(unittest.TestCase):

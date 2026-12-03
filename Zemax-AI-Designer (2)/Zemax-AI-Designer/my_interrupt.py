@@ -15,6 +15,7 @@ from system_design.optics import *  # noqa: F403  (all the parts: singlet, fold_
 ASK_FIRST = True     # Show the changes and wait for "y" before saving
 PREVIEW_ONLY = False  # True previews the copy and then discards it
 SAVE_AS = None        # New filename, or use a unique name under output/edits/
+BASE_CONFIGURATION = None  # Inherit from the open configuration, or enter its number
 
 # To browse a vendor catalogue instead of editing, set e.g. ("THORLABS", 50) and run.
 # The second value is the focal length in mm (None lists everything). Nothing is changed.
@@ -46,10 +47,13 @@ EDITS = [
 #   place(fold_mirror(turn="+x"), before=6)
 #   place(mirror(radius=-200, fold_angle=10, turn="+y"), before=6)
 #   place(scan_mirror(scan_angle=5, turn="+y"), before=4)
+#   place(scan_mirror(turn="+y"), before="Fourier plane", mechanical_angles_deg=[-2, 0, 2])
+#   place(fold_mirror(turn="+y"), before="Fourier plane", fold_angles_deg=[40, 45, 50])
 #   place(right_angle_prism(face=20), before=4)
 #   place(grating(lines_per_mm=600, order=1, tilt=10), before=4)
 
 if __name__ == "__main__":
     if SEARCH_CATALOG:
         raise SystemExit(search_catalog(*SEARCH_CATALOG))
-    raise SystemExit(apply(EDITS, ask_first=ASK_FIRST, save_as=SAVE_AS, preview_only=PREVIEW_ONLY))
+    raise SystemExit(apply(EDITS, ask_first=ASK_FIRST, save_as=SAVE_AS, preview_only=PREVIEW_ONLY,
+                           base_configuration=BASE_CONFIGURATION))

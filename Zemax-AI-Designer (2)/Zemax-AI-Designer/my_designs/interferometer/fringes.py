@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import cmath
-import csv
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -16,8 +15,10 @@ from my_designs.interferometer.design import (
     WAVELENGTHS_UM,
     ScanState,
     make_components,
+    make_configurations,
 )
 from system_design.nsc import Component
+from system_design.report import write_rows
 
 
 def bk7_index(wavelength_um: float) -> float:
@@ -163,6 +164,44 @@ def samples() -> dict[str, list[float]]:
     }
 
 
+def _sample_fringe(state: ScanState, pixels: list[float]) -> tuple[dict, list[float]]:
+    wave = state.wavelength_um
+    ref, front, back = beams = camera_beams(state)
+    profile = [intensity(beams, x, wave) for x in pixels]
+    start = max(-CAMERA_HALF_X, *(beam.left for beam in beams))
+    end = min(CAMERA_HALF_X, *(beam.right for beam in beams))
+    shared = [sample for x, sample in zip(pixels, profile) if start < x < end]
+    peak, trough = (max(shared), min(shared)) if shared else (0.0, 0.0)
+    spatial_frequency = abs(front.slope - ref.slope) * 1000 / wave
+    record = {
+        "experiment": state.experiment,
+        "wavelength_nm": wave*1000,
+        "galvo_deg_mechanical": state.galvo_deg,
+        "sample_external_angle_deg": state.external_angle_deg,
+        "sample_shift_um": state.sample_shift_um,
+        "sample_thickness_mm": state.sample_thickness_mm,
+        "fringe_pitch_mm": 1/spatial_frequency if spatial_frequency else None,
+        "front_opd_um_at_center": 1000*(front.path_at_center - ref.path_at_center),
+        "back_opd_um_at_center": 1000*(back.path_at_center - ref.path_at_center),
+        "beam_overlap_mm": max(0.0, end - start),
+        "sampled_visibility_in_overlap": ((peak - trough)/(peak + trough) if peak + trough else None),
+        "center_intensity_au": intensity(beams, 0.0, wave),
+        "reference_opl_mm_at_center": ref.path_at_center,
+        "front_opl_mm_at_center": front.path_at_center,
+        "back_opl_mm_at_center": back.path_at_center,
+    }
+    return record, profile
+
+
+def configuration_report(pixels: list[float]) -> list[dict]:
+    """Predict beam overlap and OPD in the same order as the built OpticStudio model."""
+    rows = []
+    for number, state in enumerate(make_configurations(), start=1):
+        record, _ = _sample_fringe(state, pixels)
+        rows.append(dict(configuration=number, **record))
+    return rows
+
+
 def calculate_sweeps(pixels: list[float]):
     rows, images = [], {}
     for kind, values in samples().items():
@@ -173,32 +212,9 @@ def calculate_sweeps(pixels: list[float]):
             for number, wave in enumerate(WAVELENGTHS_UM, start=1):
                 state = ScanState(experiment=kind, wave_number=number,
                                   **{changes[kind]: value/2 if kind == "angle" else value})
-                ref, front, back = beams = camera_beams(state)
-                profile = [intensity(beams, x, wave) for x in pixels]
+                record, profile = _sample_fringe(state, pixels)
                 images[kind][wave].append(profile)
-                start = max(-CAMERA_HALF_X, *(beam.left for beam in beams))
-                end = min(CAMERA_HALF_X, *(beam.right for beam in beams))
-                shared = [sample for x, sample in zip(pixels, profile) if start < x < end]
-                peak, trough = (max(shared), min(shared)) if shared else (0.0, 0.0)
-                spatial_frequency = abs(front.slope - ref.slope) * 1000 / wave
-                records.append({
-                    "experiment": kind,
-                    "wavelength_nm": wave*1000,
-                    "galvo_deg_mechanical": state.galvo_deg,
-                    "sample_external_angle_deg": state.external_angle_deg,
-                    "sample_shift_um": state.sample_shift_um,
-                    "sample_thickness_mm": state.sample_thickness_mm,
-                    "fringe_pitch_mm": 1/spatial_frequency if spatial_frequency else None,
-                    "front_opd_um_at_center": 1000*(front.path_at_center - ref.path_at_center),
-                    "back_opd_um_at_center": 1000*(back.path_at_center - ref.path_at_center),
-                    "beam_overlap_mm": max(0.0, end - start),
-                    "sampled_visibility_in_overlap": ((peak - trough)/(peak + trough)
-                                                     if peak + trough else None),
-                    "center_intensity_au": intensity(beams, 0.0, wave),
-                    "reference_opl_mm_at_center": ref.path_at_center,
-                    "front_opl_mm_at_center": front.path_at_center,
-                    "back_opl_mm_at_center": back.path_at_center,
-                })
+                records.append(record)
             # A detector that integrates over both bands adds their intensities.
             combined = sum(row["center_intensity_au"] for row in records) / len(records)
             rows.extend(dict(row, equal_power_dual_band_center_intensity_au=combined) for row in records)
@@ -250,18 +266,16 @@ def plot_sweeps(images, path: Path) -> None:
 
 
 def export(output_dir: Path) -> int:
-    """Save the offline sweep CSV and, if Matplotlib is installed, its figure."""
+    """Save configuration predictions, dense sweeps and the optional figure."""
     count = 321
     pixels = [CAMERA_HALF_X*(2*i/(count - 1) - 1) for i in range(count)]
     rows, images = calculate_sweeps(pixels)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     sheet = output_dir / "fringe_sweeps.csv"
-    with sheet.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    write_rows(sheet, rows)
     print(f"Saved {sheet}")
+    poses = output_dir / "interferometer_configurations.csv"
+    write_rows(poses, configuration_report(pixels))
+    print(f"Saved {poses}")
     figure = output_dir / "fringe_sweeps.png"
     try:
         plot_sweeps(images, figure)

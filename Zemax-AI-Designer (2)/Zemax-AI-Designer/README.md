@@ -78,7 +78,9 @@ relay optimiser use standalone OpticStudio and write their results to
 
 Run `my_interrupt.py` with Interactive Extension enabled to insert parts
 into a staged copy of the open lens. Review the changes and save the result
-under a new filename.
+under a new filename. Use `add-mirror` to create galvo scan poses or alternate
+fold layouts in the native Multiple Configuration Editor. Use
+`analyze --all-configurations` to trace the poses in a saved sequential lens.
 
 ```powershell
 python -m system_design analyze singlet --field 1 --wave 2

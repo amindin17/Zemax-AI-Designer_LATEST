@@ -77,3 +77,13 @@ class CommandLineTests(unittest.TestCase):
         session.load.assert_called_once_with(lens)
         self.assertEqual(export.call_args.kwargs["first"], "Fourier plane")
         self.assertEqual(export.call_args.kwargs["last"], "image")
+
+    def test_add_galvo_cli_passes_base_and_angles_to_staged_edit(self):
+        with patch("system_design.interrupt.apply", return_value=0) as apply:
+            self.command("add-mirror", "galvo", "--before", "Fourier plane", "--angles-deg=-2,0,2",
+                         "--base-configuration", "2", "--preview")
+        placements, = apply.call_args.args
+        self.assertEqual(placements[0].before, "Fourier plane")
+        self.assertEqual([pose.scan_deg for pose in placements[0].poses], [-2.0, 0.0, 2.0])
+        self.assertTrue(apply.call_args.kwargs["preview_only"])
+        self.assertEqual(apply.call_args.kwargs["base_configuration"], 2)
