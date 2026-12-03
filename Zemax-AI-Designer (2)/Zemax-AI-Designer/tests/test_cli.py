@@ -1,0 +1,60 @@
+"""Exercise the commands colleagues use without opening OpticStudio."""
+
+import io
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from system_design.__main__ import main
+from system_design.design import PROJECT_ROOT
+
+
+class CommandLineTests(unittest.TestCase):
+    def command(self, *arguments, expected_status=0):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = main(list(arguments))
+        self.assertEqual(status, expected_status, errors.getvalue())
+        return output.getvalue(), errors.getvalue()
+
+    def test_list_and_check_include_both_opticstudio_modes(self):
+        listing, _ = self.command("list")
+        preview, _ = self.command("check")
+        for name in ("singlet", "relay_4f", "optos_slo", "polygon_scanner", "interferometer"):
+            with self.subTest(design=name):
+                self.assertIn(name, listing)
+                self.assertIn(f"Checking {name}", preview)
+        self.assertIn("Offline validation passed.", preview)
+
+    def test_polygon_check_previews_requested_configuration_order(self):
+        preview, _ = self.command("check", "polygon_scanner", "--angles-deg=0,-2,2")
+        for number, angle in enumerate(("+0", "-2", "+2"), start=1):
+            self.assertIn(f"Configuration {number}: wheel {angle}", preview)
+        self.assertNotIn("Configuration 4:", preview)
+
+    def test_build_uses_the_correct_builder_and_save_path(self):
+        with patch("system_design.__main__.run", return_value=0) as sequential:
+            self.command("build", "singlet", "--save-as", "output/trial.zmx")
+            args, options = sequential.call_args
+            self.assertEqual(args[0].save_as, Path("output/trial.zmx"))
+            self.assertEqual(options["mode"], "extension")
+
+        with patch("my_designs.polygon_scanner.build") as polygon:
+            self.command("build", "polygon_scanner", "--angle-deg", "-2",
+                         "--save-as", "output/trial_nsc.zmx", "--mode", "standalone")
+            polygon.assert_called_once_with((-2.0,), PROJECT_ROOT / "output/trial_nsc.zmx", "standalone")
+
+        with patch("my_designs.interferometer.design.build") as interferometer:
+            self.command("build", "interferometer")
+            args, _ = interferometer.call_args
+            self.assertEqual(len(args[0]), 26)
+            self.assertEqual(args[1], PROJECT_ROOT / "output/interferometer_nsc.zmx")
+            self.assertEqual(args[2], "extension")
+
+    def test_invalid_lens_path_stops_before_nsc_build(self):
+        with patch("my_designs.polygon_scanner.build") as build:
+            _, error = self.command("build", "polygon_scanner", "--save-as", "output/trial.csv",
+                                    expected_status=1)
+        self.assertIn("save_as must end in .zmx or .zos", error)
+        build.assert_not_called()
