@@ -291,6 +291,48 @@ two sample-minus-reference differences. `interferometer_configurations.csv`
 reports the predicted beam overlap and OPD in the same order as the native
 OpticStudio configurations.
 
+## Check MTF and PSF against image requirements
+
+1. Open `reference_models/relay_4f.zmx` in OpticStudio and enable
+   **Programming → Interactive Extension**. Use focal image space and set
+   **MTF Units** to cycles per millimetre in the System Explorer.
+2. Run `my_image_quality.py` in PyCharm. It runs native FFT MTF and FFT PSF
+   for each configuration, field and wavelength. Set `CONFIGURATION`,
+   `FIELD` or `WAVELENGTH` at the top of the script to narrow the run.
+3. Open `output/image_quality/image_quality.csv` for MTF50, sampled Strehl,
+   PSF R50 and R80, and the reason for any failure. `mtf_samples.csv` gives
+   tangential and sagittal contrast at each requested frequency.
+   `mtf_curves.csv` contains the original sampled curves.
+
+Set `MTF_TARGETS` to frequency and minimum-contrast pairs and the report
+checks the lower of the tangential and sagittal values at each frequency.
+An out-of-range target is marked unavailable and fails that case. Set
+`PIXEL_PITCH_UM` to add the detector's Nyquist frequency, equal to
+500 divided by pixel pitch in µm. Set `MIN_NYQUIST_MTF` to check optical
+MTF at that frequency.
+
+```powershell
+python -m system_design image-quality --mtf-target 50=0.30 --pixel-pitch-um 5 --min-nyquist-mtf 0.15
+```
+
+Omit the lens filename to use the lens open in OpticStudio. Pass a saved
+`.zmx` or `.zos` filename after `image-quality` to run it in a standalone
+session. Use `--output-dir` to keep reports from different designs.
+
+R50 and R80 are the radii containing 50% and 80% of the sampled PSF
+energy about its intensity centroid. The report includes pixel spacing,
+grid width and the fraction of sampled energy at the border. An R80
+limit requires the measured circle to fit inside the grid. The sampled
+Strehl ratio is the largest native intensity value relative to the
+unaberrated PSF peak. Increase `SAMPLING` to check that the results
+converge. FFT PSF uses a plane perpendicular to the chief ray.
+[OpticStudio FFT MTF](https://ansyshelp.ansys.com/public/Views/Secured/Zemax/v252/en/OpticStudio_User_Guide/OpticStudio_Help/topics/FFT_MTF.html) · [OpticStudio FFT PSF](https://ansyshelp.ansys.com/public/Views/Secured/Zemax/v252/en/OpticStudio_User_Guide/OpticStudio_Help/topics/FFT_PSF.html)
+
+Set `SAVE_PSF_GRIDS = True` to export the native JSON grids. Set `PLOT = True`
+with Matplotlib installed for a PNG showing the MTF and PSF of the case
+with the largest sampled R80. A failed measurement or optical check exits
+with code 1 and still writes the reports.
+
 ## Compare two 1× relays
 
 ```powershell

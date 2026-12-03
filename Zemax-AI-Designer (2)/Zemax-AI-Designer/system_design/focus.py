@@ -37,7 +37,7 @@ def _image_gap(session, image, configurations) -> tuple[int, float]:
     with preserve_configuration(mce):
         for configuration in configurations:
             select_configuration(mce, configuration)
-            if bool(session.system_data.Aperture.AfocalImageSpace):
+            if bool(session.system_data.Aperture.AFocalImageSpace):
                 raise ValueError(f"Configuration {configuration} has afocal image space. Refocus requires a finite image.")
             direction = travel_sign(lde, image)
             length = direction * editable_thickness(lde.GetSurfaceAt(index), index, configuration)

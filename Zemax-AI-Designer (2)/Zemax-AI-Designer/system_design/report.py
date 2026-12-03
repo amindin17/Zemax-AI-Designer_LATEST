@@ -118,7 +118,7 @@ def measure_spots(
         start, end = path
         if not 1 <= start < end <= image:
             raise ValueError("Select a first path surface ahead of the last, starting at surface 1 or later.")
-        if end == image and bool(getattr(session.system_data.Aperture, "AfocalImageSpace", False)):
+        if end == image and bool(session.system_data.Aperture.AFocalImageSpace):
             raise ValueError("For an afocal system, end the path before the image surface.")
         path_labels = {
             "path_first_comment": str(session.lde.GetSurfaceAt(start).Comment or ""),
@@ -143,10 +143,10 @@ def measure_spots(
     return rows
 
 
-def write_rows(path: Path, rows: list[dict]) -> None:
+def write_rows(path: Path, rows: list[dict], *, columns=None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(stream, fieldnames=columns if columns is not None else list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
 

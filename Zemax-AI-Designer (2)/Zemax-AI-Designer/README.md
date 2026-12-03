@@ -92,6 +92,7 @@ fold layouts in the native Multiple Configuration Editor. Use
 | Find which alignment error affects the design most | Run `my_alignment.py` in PyCharm, or use `sweep-alignment` |
 | Tune the image plane of the lens open in OpticStudio | Run `my_focus.py` in PyCharm, or use `refocus` |
 | Check spot size and ray coverage targets, or compare two analyses | `review-analysis` |
+| Check MTF at camera frequencies and measure the diffraction spot | Run `my_image_quality.py` in PyCharm, or use `image-quality` |
 
 ```powershell
 python -m system_design analyze singlet --field 1 --wave 2

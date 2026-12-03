@@ -85,6 +85,14 @@ def _angle_list(text: str) -> tuple[float, ...]:
     return angles
 
 
+def _mtf_target(text: str) -> tuple[float, float]:
+    try:
+        frequency, minimum = text.split("=")
+        return float(frequency), float(minimum)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Use frequency=minimum, for example 50=0.30.") from exc
+
+
 def _check_or_build(path: Path, args: argparse.Namespace) -> int:
     check = args.command == "check"
 
@@ -221,6 +229,7 @@ def _diagnose(args: argparse.Namespace) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     from my_designs._relay_sensitivity import DEFAULT_SPANS
+    from system_design.image_quality import SAMPLINGS
 
     parser = argparse.ArgumentParser(
         prog="python -m system_design",
@@ -329,6 +338,25 @@ def _parser() -> argparse.ArgumentParser:
     analyze.add_argument("--mirror", help="Configured mirror surface number or comment to report its angles.")
     analyze.add_argument("--diffraction", action="store_true", help="Export native FFT MTF, PSF and wavefront data.")
     analyze.add_argument("--output-dir", type=Path, help="Report folder (default: output/analysis/<design>).")
+
+    quality = commands.add_parser("image-quality", help="Measure MTF and PSF across fields, wavelengths and configurations.")
+    quality.add_argument("lens", nargs="?", type=Path, help="Saved .zmx or .zos file (default: open OpticStudio lens).")
+    quality.add_argument("--configuration", type=int, help="Configuration number to measure (default: all).")
+    quality.add_argument("--field", type=int, help="Field number to measure (default: all).")
+    quality.add_argument("--wave", type=int, help="Wavelength number to measure (default: all).")
+    quality.add_argument("--sampling", type=int, choices=SAMPLINGS, default=64, help="FFT pupil grid width (default: 64).")
+    quality.add_argument("--frequency", type=float, action="append",
+                         help="Image-space frequency in lp/mm. Repeat to select several (default: 25, 50 and 100).")
+    quality.add_argument("--mtf-target", type=_mtf_target, action="append", default=[],
+                         help="Minimum MTF in both directions, for example --mtf-target 50=0.30. Repeat for more targets.")
+    quality.add_argument("--max-r80-um", type=float, help="Maximum sampled 80%% PSF energy radius in µm.")
+    quality.add_argument("--min-strehl", type=float, help="Minimum sampled Strehl ratio (0–1).")
+    quality.add_argument("--pixel-pitch-um", type=float, help="Detector pixel pitch in µm. Adds its Nyquist frequency.")
+    quality.add_argument("--min-nyquist-mtf", type=float, help="Minimum optical MTF at detector Nyquist (0–1).")
+    quality.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "image_quality",
+                         help="Report folder (default: output/image_quality).")
+    quality.add_argument("--save-psf", action="store_true", help="Also save each native PSF grid as JSON.")
+    quality.add_argument("--plot", action="store_true", help="Plot the case with the largest sampled R80 (requires matplotlib).")
 
     review = commands.add_parser("review-analysis", help="Compare ray reports and check optical limits offline.")
     review.add_argument("current", type=Path, help="Current ray measurement CSV from analyze, diagnose or refocus.")
@@ -446,6 +474,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command in ("analyze", "analyse"):
             return _analyze(args)
+
+        if args.command == "image-quality":
+            from system_design.image_quality import DEFAULT_FREQUENCIES, image_quality
+
+            return image_quality(lens=args.lens, configuration=args.configuration, field=args.field, wave=args.wave,
+                                 sampling=args.sampling, frequencies=args.frequency or DEFAULT_FREQUENCIES,
+                                 mtf_targets=args.mtf_target, max_r80_um=args.max_r80_um, min_strehl=args.min_strehl,
+                                 pixel_pitch_um=args.pixel_pitch_um, min_nyquist_mtf=args.min_nyquist_mtf,
+                                 output=args.output_dir, save_psf=args.save_psf, plot=args.plot, debug=args.debug)
 
         if args.command == "review-analysis":
             from system_design.review import AnalysisLimits, review_analysis

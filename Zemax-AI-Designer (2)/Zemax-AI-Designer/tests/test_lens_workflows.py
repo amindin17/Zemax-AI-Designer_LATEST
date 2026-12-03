@@ -123,8 +123,8 @@ class AlignmentEditor(Editor):
 def make_session():
     field = Record(X=0.0, Y=0.0, Weight=1.0)
     wave = Record(Wavelength=0.5876, Weight=1.0, IsPrimary=True)
-    data = Record(Units=Record(LensUnits="Millimeters"), Aperture=Record(ApertureType="EntrancePupilDiameter",
-                                                                        ApertureValue=6.0, AfocalImageSpace=False),
+    data = Record(Units=Record(LensUnits="Millimeters", MTFUnits="CyclesPerMillimeter"),
+                  Aperture=Record(ApertureType="EntrancePupilDiameter", ApertureValue=6.0, AFocalImageSpace=False),
                   Fields=Record(NumberOfFields=1, GetField=lambda _: field, GetFieldType=lambda: "Angle"),
                   Wavelengths=Record(NumberOfWavelengths=1, GetWavelength=lambda _: wave))
     session = ZemaxSession()
