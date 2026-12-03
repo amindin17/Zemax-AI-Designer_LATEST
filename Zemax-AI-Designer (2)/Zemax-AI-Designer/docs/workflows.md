@@ -333,6 +333,54 @@ with Matplotlib installed for a PNG showing the MTF and PSF of the case
 with the largest sampled R80. A failed measurement or optical check exits
 with code 1 and still writes the reports.
 
+## Run a repeatable verification job
+
+Open the project folder in PyCharm. The sample `docs/relay_4f_verification.json`
+specifies the 4f design, the Fourier-plane-to-image path, minimum test
+coverage and example spot, path and MTF limits. Check the file offline,
+then build and measure it in standalone OpticStudio.
+
+```powershell
+python -m system_design verify docs/relay_4f_verification.json --check
+python -m system_design verify docs/relay_4f_verification.json --output-dir output/relay_verified
+```
+
+Start with `output/relay_verified/verification.json`. It records the verdict,
+the requirements, the number of measured cases and the reasons for failed
+checks. The same folder contains the saved lens, a ray review and detailed
+MTF and PSF measurements when requested. A portable `recheck.json` refers to
+the saved model beside it, so a colleague can rerun the checks from the same
+folder. Each run writes to a new folder. Omit `--output-dir` to have the tool
+create one under `output/verification/` and print its path.
+
+To check a manual edit, open the saved model in OpticStudio, make your
+changes and save them as `output/relay_trial.zmx`. Pass that lens with the
+same job parameters.
+
+```powershell
+python -m system_design verify output/relay_verified/recheck.json --lens output/relay_trial.zmx --output-dir output/relay_trial_verified
+```
+
+- For your own job, set `model` to an example name, a JSON prescription, or a
+  saved `.zmx` or `.zos` lens. Resolve a relative model filename from the
+  job file's folder. A `--lens` override is relative to your terminal.
+- `coverage` sets minimum configuration, field and wavelength counts. Field
+  and wavelength minima apply in every configuration. The tool measures all
+  cases that are present and also flags missing rows in the results.
+- `ray_limits` accepts `max_rms_um`, `min_pass_fraction`, `min_opl_mm`
+  and `max_opl_mm`. The OPL bounds apply to the chief ray between the
+  optional `path.from` and `path.to` surfaces. A blank chief-ray OPL fails
+  a specified path limit. The same absolute limits work with
+  `review-analysis --min-opl-mm` and `--max-opl-mm`.
+- Include `image_quality` to run FFT MTF and PSF. Use `mtf_targets` to
+  list `[frequency_lp_mm, minimum_mtf]` pairs or enter a detector pitch
+  and minimum Nyquist MTF. The sample job demonstrates both.
+
+`FAIL` indicates a case or coverage check missed its criteria. `ERROR`
+identifies a run or report that could not complete. Both return exit code 1
+and retain the available results. Jobs without optical limits report
+`MEASURED` when all measurements complete successfully.
+
 ## Compare two 1× relays
 
 ```powershell

@@ -3,60 +3,20 @@
 from __future__ import annotations
 
 import argparse
-import runpy
 import sys
 from dataclasses import replace
 from math import isfinite
 from pathlib import Path
 
 from system_design.design import PROJECT_ROOT, resolve_save_path
+from system_design.design_sources import INTERFEROMETER_PATH, NONSEQUENTIAL_PATHS, POLYGON_PATH
+from system_design.design_sources import design_path as _design_path
+from system_design.design_sources import examples as _examples
+from system_design.design_sources import load_design as _load_design
 from system_design.lens_builder import Design, run, validate
 from system_design.session import VALID_MODES, ZemaxSession, read_lens
 
-DESIGNS_DIR = PROJECT_ROOT / "my_designs"
-POLYGON_PATH = DESIGNS_DIR / "polygon_scanner.py"
-INTERFEROMETER_PATH = DESIGNS_DIR / "interferometer" / "design.py"
-NONSEQUENTIAL_PATHS = (POLYGON_PATH, INTERFEROMETER_PATH)
 DEFAULT_OPTOS_ANGLES = (-3.0, 0.0, 3.0)
-
-
-def _examples() -> dict[str, Path]:
-    # Small designs are single files. Designs with companion analyses get a folder.
-    examples = {path.stem: path for path in DESIGNS_DIR.iterdir()
-                if path.suffix in (".py", ".json") and not path.name.startswith("_")}
-    examples.update({path.parent.name: path for path in DESIGNS_DIR.glob("*/design.py")
-                     if not path.parent.name.startswith("_")})
-    return dict(sorted(examples.items(), key=lambda item: item[0].casefold()))
-
-
-def _design_path(selection: str) -> Path:
-    path = Path(selection).expanduser()
-    if path.suffix.lower() in (".py", ".json") and path.is_file():
-        return path.resolve()
-    if len(path.parts) == 1:
-        name = path.stem if path.suffix.lower() in (".py", ".json") else path.name
-        for label, example in _examples().items():
-            if label.casefold() == name.casefold():
-                return example
-    raise ValueError(f"Cannot find design {selection!r}. Run python -m system_design list "
-                     "or pass a Python design or JSON recipe path.")
-
-
-def _load_design(path: Path) -> Design:
-    if path.suffix.lower() == ".json":
-        from system_design.recipes import load_recipe
-
-        return load_recipe(path)
-
-    # Import the prescription while leaving its __main__ block inactive.
-    try:
-        namespace = runpy.run_path(str(path), run_name="__zemax_design__")
-    except SystemExit as exc:
-        raise ValueError(f"The design script stopped while loading: {exc}") from exc
-    design = namespace.get("design")
-    if not isinstance(design, Design):
-        raise ValueError("Define a variable named design using Design(...).")
-    return design
 
 
 def _preview(design: Design) -> None:
@@ -252,6 +212,12 @@ def _parser() -> argparse.ArgumentParser:
         angles.add_argument("--angle-deg", type=float, help="Use one mechanical polygon angle.")
         angles.add_argument("--angles-deg", type=_angle_list, help="Use several polygon angles, e.g. 0,-2,2.")
 
+    verify = commands.add_parser("verify", help="Build or check a sequential design against a JSON verification job.")
+    verify.add_argument("job", type=Path, help="JSON file with the model, analysis settings and optical limits.")
+    verify.add_argument("--lens", type=Path, help="Check this saved .zmx/.zos lens against the job instead.")
+    verify.add_argument("--output-dir", type=Path, help="New folder for the model, measurements and verdict.")
+    verify.add_argument("--check", action="store_true", help="Validate the job and its input offline.")
+
     mirror = commands.add_parser("add-mirror", help="Stage a fold or galvo with optional mirror configurations.")
     mirror.add_argument("kind", choices=("galvo", "fold"))
     mirror.add_argument("--before", required=True, help="Insert before this surface number or comment.")
@@ -365,6 +331,8 @@ def _parser() -> argparse.ArgumentParser:
     review.add_argument("--min-pass-fraction", type=float, help="Minimum geometric pupil pass fraction per case (0–1).")
     review.add_argument("--max-rms-increase-um", type=float, help="Maximum RMS radius increase from the baseline in µm.")
     review.add_argument("--max-opl-change-mm", type=float, help="Maximum absolute change in chief-ray OPL in mm.")
+    review.add_argument("--min-opl-mm", type=float, help="Minimum chief-ray optical path length per case in mm.")
+    review.add_argument("--max-opl-mm", type=float, help="Maximum chief-ray optical path length per case in mm.")
     review.add_argument("--output", type=Path, default=PROJECT_ROOT / "output" / "analysis_review.csv",
                         help="Pass/fail and differences CSV (default: output/analysis_review.csv).")
 
@@ -423,6 +391,11 @@ def main(argv: list[str] | None = None) -> int:
                 for key, value in session.info().items():
                     print(f"{key:>15}: {value}")
             return 0
+
+        if args.command == "verify":
+            from system_design.verification import verify
+
+            return verify(args.job, lens=args.lens, output=args.output_dir, check_only=args.check, debug=args.debug)
 
         if args.command == "add-mirror":
             return _add_mirror(args)
@@ -489,7 +462,8 @@ def main(argv: list[str] | None = None) -> int:
 
             limits = AnalysisLimits(max_rms_um=args.max_rms_um, min_pass_fraction=args.min_pass_fraction,
                                     max_rms_increase_um=args.max_rms_increase_um,
-                                    max_opl_change_mm=args.max_opl_change_mm)
+                                    max_opl_change_mm=args.max_opl_change_mm,
+                                    min_opl_mm=args.min_opl_mm, max_opl_mm=args.max_opl_mm)
             return review_analysis(args.current, args.output, baseline=args.baseline, limits=limits)
 
         if args.command == "sweep-alignment":

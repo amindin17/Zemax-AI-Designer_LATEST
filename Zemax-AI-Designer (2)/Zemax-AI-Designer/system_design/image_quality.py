@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from system_design.configurations import preserve_configuration, select_configuration
@@ -161,13 +162,25 @@ def _setup_issue(session) -> str:
     return ""
 
 
-def image_quality(*, lens: Path | None = None, configuration: int | None = None,
-                  field: int | None = None, wave: int | None = None, sampling: int = 64,
-                  frequencies=DEFAULT_FREQUENCIES, mtf_targets=(), max_r80_um: float | None = None,
-                  min_strehl: float | None = None, pixel_pitch_um: float | None = None,
-                  min_nyquist_mtf: float | None = None, output: Path = PROJECT_ROOT / "output" / "image_quality",
-                  save_psf: bool = False, plot: bool = False, debug: bool = False) -> int:
-    """Export monochromatic native MTF and PSF results for the selected ray cases."""
+@dataclass(frozen=True)
+class ImageQualityPlan:
+    sampling: int
+    frequencies: tuple[float, ...]
+    targets: dict[float, float]
+    max_r80_um: float | None
+    min_strehl: float | None
+    pixel_pitch_um: float | None
+    nyquist_lp_mm: float | None
+
+    @property
+    def has_limits(self) -> bool:
+        return bool(self.targets) or self.max_r80_um is not None or self.min_strehl is not None
+
+
+def prepare_image_quality(*, sampling: int = 64, frequencies=DEFAULT_FREQUENCIES, mtf_targets=(),
+                          max_r80_um=None, min_strehl=None, pixel_pitch_um=None,
+                          min_nyquist_mtf=None) -> ImageQualityPlan:
+    """Validate diffraction settings without connecting to OpticStudio."""
     if sampling not in SAMPLINGS:
         raise ValueError(f"Choose FFT sampling from {', '.join(map(str, SAMPLINGS))}.")
     pitch = None if pixel_pitch_um is None else _num("Detector pixel pitch (µm)", pixel_pitch_um, positive=True)
@@ -181,70 +194,72 @@ def image_quality(*, lens: Path | None = None, configuration: int | None = None,
     frequencies = {_frequency(value) for value in frequencies} | targets.keys()
     if nyquist is not None:
         frequencies.add(nyquist)
-    frequencies = sorted(frequencies)
     r80_limit = None if max_r80_um is None else _num("Maximum sampled R80 (µm)", max_r80_um, positive=True)
     strehl_limit = None if min_strehl is None else _unit_fraction("Minimum sampled Strehl", min_strehl)
-    has_limits = bool(targets) or r80_limit is not None or strehl_limit is not None
     if not frequencies:
         raise ValueError("Supply at least one frequency for the MTF report.")
-    output = Path(output)
+    return ImageQualityPlan(sampling, tuple(sorted(frequencies)), targets, r80_limit, strehl_limit, pitch, nyquist)
+
+
+def export_image_quality(session, source: dict, plan: ImageQualityPlan, output: Path, *,
+                         configuration: int | None = None, field: int | None = None, wave: int | None = None,
+                         save_psf: bool = False, plot: bool = False, debug: bool = False) -> int:
+    """Write the diffraction results for a connected sequential system."""
     raw_output = output / "psf" if save_psf else None
     summaries, samples, curves = [], [], []
     largest = None
+    mce = session.oss.MCE
+    numbers = (configuration,) if configuration is not None else range(1, int(mce.NumberOfConfigurations) + 1)
+    with preserve_configuration(mce):
+        for number in numbers:
+            select_configuration(mce, number)
+            unsupported = _setup_issue(session)
+            for case, _ in trace_cases(session, field, wave):
+                print(f'FFT analyses for configuration {number}, field {case["field"]}, wave {case["wavelength"]}', flush=True)
+                curve, grid = None, None
+                metrics = dict.fromkeys((*PSF_COLUMNS, "psf_grid_file"))
+                errors, notes = [], []
+                if unsupported:
+                    errors.append(unsupported)
+                else:
+                    try:
+                        curve, notes_mtf = _measure_mtf(session.oss, case, plan.sampling)
+                        if notes_mtf:
+                            notes.append(f"MTF {notes_mtf}")
+                    except Exception as exc:
+                        if debug:
+                            raise
+                        errors.append(f"MTF {exc}")
+                    try:
+                        grid, metrics, notes_psf = _measure_psf(session.oss, case, plan.sampling, raw_output)
+                        if notes_psf:
+                            notes.append(f"PSF {notes_psf}")
+                        errors.extend(_check_psf(metrics, plan.max_r80_um, plan.min_strehl))
+                    except Exception as exc:
+                        if debug:
+                            raise
+                        errors.append(f"PSF {exc}")
 
-    with read_lens(lens, isolate=True) as (session, source):
-        mce = session.oss.MCE
-        numbers = (configuration,) if configuration is not None else range(1, int(mce.NumberOfConfigurations) + 1)
-        with preserve_configuration(mce):
-            for number in numbers:
-                select_configuration(mce, number)
-                unsupported = _setup_issue(session)
-                for case, _ in trace_cases(session, field, wave):
-                    print(f'FFT analyses for configuration {number}, field {case["field"]}, wave {case["wavelength"]}', flush=True)
-                    curve, grid = None, None
-                    metrics = dict.fromkeys((*PSF_COLUMNS, "psf_grid_file"))
-                    errors, notes = [], []
-                    if unsupported:
-                        errors.append(unsupported)
-                    else:
-                        try:
-                            curve, notes_mtf = _measure_mtf(session.oss, case, sampling)
-                            if notes_mtf:
-                                notes.append(f"MTF {notes_mtf}")
-                        except Exception as exc:
-                            if debug:
-                                raise
-                            errors.append(f"MTF {exc}")
-                        try:
-                            grid, metrics, notes_psf = _measure_psf(session.oss, case, sampling, raw_output)
-                            if notes_psf:
-                                notes.append(f"PSF {notes_psf}")
-                            errors.extend(_check_psf(metrics, r80_limit, strehl_limit))
-                        except Exception as exc:
-                            if debug:
-                                raise
-                            errors.append(f"PSF {exc}")
-
-                    case_samples = _sample_mtf(curve, case, frequencies, targets)
-                    for point in case_samples:
-                        if point["required_mtf"] is not None and point["status"] != "PASS":
-                            frequency = point["frequency_lp_mm"]
-                            issue = "below target" if point["status"] == "FAIL" else "unavailable"
-                            errors.append(f"MTF at {frequency:g} lp/mm {issue}.")
-                    samples.extend(case_samples)
-                    t50, s50 = (None, None) if curve is None else curve.half_contrast_frequencies()
-                    if curve is not None:
-                        identity = {key: case[key] for key in CURVE_CASE}
-                        curves.extend(dict(identity, frequency_lp_mm=f, tangential_mtf=t, sagittal_mtf=s)
-                                      for f, t, s in zip(curve.frequency, curve.tangential, curve.sagittal))
-                    status = "FAIL" if errors else "PASS" if has_limits else "MEASURED"
-                    summaries.append(dict(case, lens=source["file"], unsaved_source_edits=source["modified"],
-                                          fft_sampling=sampling, mtf50_tangential_lp_mm=t50, mtf50_sagittal_lp_mm=s50,
-                                          **metrics, max_r80_um=r80_limit, min_strehl=strehl_limit,
-                                          detector_pixel_pitch_um=pitch, detector_nyquist_lp_mm=nyquist,
-                                          status=status, issues=" | ".join(errors), native_messages=" | ".join(notes)))
-                    if plot and grid is not None and (largest is None or metrics["psf_r80_um"] > largest[3]["psf_r80_um"]):
-                        largest = case, curve, grid, metrics, case_samples
+                case_samples = _sample_mtf(curve, case, plan.frequencies, plan.targets)
+                for point in case_samples:
+                    if point["required_mtf"] is not None and point["status"] != "PASS":
+                        frequency = point["frequency_lp_mm"]
+                        issue = "below target" if point["status"] == "FAIL" else "unavailable"
+                        errors.append(f"MTF at {frequency:g} lp/mm {issue}.")
+                samples.extend(case_samples)
+                t50, s50 = (None, None) if curve is None else curve.half_contrast_frequencies()
+                if curve is not None:
+                    identity = {key: case[key] for key in CURVE_CASE}
+                    curves.extend(dict(identity, frequency_lp_mm=f, tangential_mtf=t, sagittal_mtf=s)
+                                  for f, t, s in zip(curve.frequency, curve.tangential, curve.sagittal))
+                status = "FAIL" if errors else "PASS" if plan.has_limits else "MEASURED"
+                summaries.append(dict(case, lens=source["file"], unsaved_source_edits=source["modified"],
+                                      fft_sampling=plan.sampling, mtf50_tangential_lp_mm=t50, mtf50_sagittal_lp_mm=s50,
+                                      **metrics, max_r80_um=plan.max_r80_um, min_strehl=plan.min_strehl,
+                                      detector_pixel_pitch_um=plan.pixel_pitch_um, detector_nyquist_lp_mm=plan.nyquist_lp_mm,
+                                      status=status, issues=" | ".join(errors), native_messages=" | ".join(notes)))
+                if plot and grid is not None and (largest is None or metrics["psf_r80_um"] > largest[3]["psf_r80_um"]):
+                    largest = case, curve, grid, metrics, case_samples
 
     if not summaries:
         raise RuntimeError("The lens returned no configurations, fields or wavelengths to measure.")
@@ -262,3 +277,18 @@ def image_quality(*, lens: Path | None = None, configuration: int | None = None,
     elif plot:
         print("OpticStudio returned no usable PSF grid for the plot.")
     return int(bool(failures))
+
+
+def image_quality(*, lens: Path | None = None, configuration: int | None = None,
+                  field: int | None = None, wave: int | None = None, sampling: int = 64,
+                  frequencies=DEFAULT_FREQUENCIES, mtf_targets=(), max_r80_um: float | None = None,
+                  min_strehl: float | None = None, pixel_pitch_um: float | None = None,
+                  min_nyquist_mtf: float | None = None, output: Path = PROJECT_ROOT / "output" / "image_quality",
+                  save_psf: bool = False, plot: bool = False, debug: bool = False) -> int:
+    """Export monochromatic native MTF and PSF results for the selected ray cases."""
+    plan = prepare_image_quality(sampling=sampling, frequencies=frequencies, mtf_targets=mtf_targets,
+                                 max_r80_um=max_r80_um, min_strehl=min_strehl, pixel_pitch_um=pixel_pitch_um,
+                                 min_nyquist_mtf=min_nyquist_mtf)
+    with read_lens(lens, isolate=True) as (session, source):
+        return export_image_quality(session, source, plan, Path(output), configuration=configuration,
+                                    field=field, wave=wave, save_psf=save_psf, plot=plot, debug=debug)

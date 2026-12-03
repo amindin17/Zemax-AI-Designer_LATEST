@@ -22,6 +22,8 @@ class AnalysisLimits:
     min_pass_fraction: float | None = None
     max_rms_increase_um: float | None = None
     max_opl_change_mm: float | None = None
+    min_opl_mm: float | None = None
+    max_opl_mm: float | None = None
 
     def validate(self, has_baseline: bool) -> None:
         for name, value in (
@@ -33,6 +35,10 @@ class AnalysisLimits:
                 raise ValueError(f"{name} must be finite and at least zero.")
         if self.min_pass_fraction is not None and not 0 <= self.min_pass_fraction <= 1:
             raise ValueError("Use a minimum pupil pass fraction from 0 to 1.")
+        if any(bound is not None and not math.isfinite(bound) for bound in (self.min_opl_mm, self.max_opl_mm)):
+            raise ValueError("Use finite optical path length limits in mm.")
+        if self.min_opl_mm is not None and self.max_opl_mm is not None and self.min_opl_mm > self.max_opl_mm:
+            raise ValueError("The minimum optical path length exceeds the maximum.")
         if not has_baseline and (self.max_rms_increase_um is not None or self.max_opl_change_mm is not None):
             raise ValueError("An RMS increase or OPL change limit requires --baseline.")
 
@@ -135,7 +141,7 @@ def _exceeds(value: float, limit: float) -> bool:
 
 
 def measurement_issues(row: dict, limits: AnalysisLimits) -> list[str]:
-    """Check absolute spot and pupil requirements for a measured ray case."""
+    """Check absolute spot, pupil and chief-ray path requirements."""
     issues = []
     rms = _rms(row)
     if rms is None:
@@ -144,6 +150,14 @@ def measurement_issues(row: dict, limits: AnalysisLimits) -> list[str]:
         issues.append("RMS spot exceeds limit")
     if limits.min_pass_fraction is not None and _exceeds(limits.min_pass_fraction, row["pupil_pass_fraction"]):
         issues.append("pupil pass fraction below limit")
+    if limits.min_opl_mm is not None or limits.max_opl_mm is not None:
+        opl = row.get("optical_path_mm")
+        if opl is None:
+            issues.append("chief-ray OPL unavailable")
+        elif limits.min_opl_mm is not None and _exceeds(limits.min_opl_mm, opl):
+            issues.append("chief-ray OPL below minimum")
+        elif limits.max_opl_mm is not None and _exceeds(opl, limits.max_opl_mm):
+            issues.append("chief-ray OPL exceeds maximum")
     return issues
 
 

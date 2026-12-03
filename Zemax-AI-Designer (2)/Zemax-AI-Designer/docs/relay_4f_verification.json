@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "model": "relay_4f",
+  "pupil_grid": 11,
+  "path": {
+    "from": "Fourier plane",
+    "to": "image"
+  },
+  "coverage": {
+    "min_configurations": 1,
+    "min_fields": 3,
+    "min_wavelengths": 1
+  },
+  "ray_limits": {
+    "max_rms_um": 75,
+    "min_pass_fraction": 0.85,
+    "min_opl_mm": 83,
+    "max_opl_mm": 86
+  },
+  "image_quality": {
+    "sampling": 64,
+    "pixel_pitch_um": 5,
+    "min_nyquist_mtf": 0.1,
+    "mtf_targets": [[50, 0.2]]
+  }
+}
