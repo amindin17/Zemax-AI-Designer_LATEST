@@ -19,9 +19,8 @@ from system_design.configurations import (
     read_mirror_pose,
     select_configuration,
 )
+from system_design.geometry import lens_scale
 from system_design.session import ZemaxSession, find_surface
-
-MM_PER_UNIT = {"millimeters": 1.0, "centimeters": 10.0, "inches": 25.4, "meters": 1000.0}
 
 
 def pupil_grid(samples_across: int) -> list[tuple[float, float]]:
@@ -77,6 +76,27 @@ def chief_path(session: ZemaxSession, first: int, last: int, wave: int,
     return length * mm_per_unit, opl * mm_per_unit
 
 
+def trace_cases(session: ZemaxSession, field_number=None, wave_number=None):
+    """Yield report coordinates and normalized ray coordinates for the active configuration."""
+    fields = _normalized_fields(session)
+    wavelengths = session.system_data.Wavelengths
+    n_waves = int(wavelengths.NumberOfWavelengths)
+    if field_number is not None and not 1 <= field_number <= len(fields):
+        raise ValueError(f"Field number must be between 1 and {len(fields)}.")
+    if wave_number is not None and not 1 <= wave_number <= n_waves:
+        raise ValueError(f"Wavelength number must be between 1 and {n_waves}.")
+    waves = [wave_number] if wave_number is not None else range(1, n_waves + 1)
+    for number, x, y, hx, hy in fields:
+        if field_number is not None and field_number != number:
+            continue
+        for wave in waves:
+            yield {
+                "configuration": int(session.oss.MCE.CurrentConfiguration),
+                "field": number, "field_x": x, "field_y": y,
+                "wavelength": wave, "wavelength_um": float(wavelengths.GetWavelength(wave).Wavelength),
+            }, (hx, hy)
+
+
 def measure_spots(
     session: ZemaxSession, *, samples_across: int = 11,
     field_number: int | None = None, wave_number: int | None = None,
@@ -85,19 +105,8 @@ def measure_spots(
     """Measure the active sequential configuration over selected fields and wavelengths."""
     if session.oss.Mode != "Sequential":
         raise ValueError("Spot and chief-ray path reports require a sequential lens.")
-    units = str(session.system_data.Units.LensUnits).casefold()
-    try:
-        scale = MM_PER_UNIT[units]
-    except KeyError as exc:
-        raise ValueError(f"Unknown lens units: {units}.") from exc
+    scale = lens_scale(session.system_data)
     image = int(session.lde.NumberOfSurfaces) - 1
-    fields = _normalized_fields(session)
-    wavelengths = session.system_data.Wavelengths
-    n_waves = int(wavelengths.NumberOfWavelengths)
-    if field_number is not None and not 1 <= field_number <= len(fields):
-        raise ValueError(f"Field number must be between 1 and {len(fields)}.")
-    if wave_number is not None and not 1 <= wave_number <= n_waves:
-        raise ValueError(f"Wavelength number must be between 1 and {n_waves}.")
     if path is not None:
         start, end = path
         if not 1 <= start < end <= image:
@@ -105,30 +114,21 @@ def measure_spots(
         if end == image and bool(getattr(session.system_data.Aperture, "AfocalImageSpace", False)):
             raise ValueError("For an afocal system, end the path before the image surface.")
     pupil = pupil_grid(samples_across)
-    waves = [wave_number] if wave_number is not None else range(1, n_waves + 1)
     rows = []
-    for number, x, y, hx, hy in fields:
-        if field_number is not None and field_number != number:
-            continue
-        field = (hx, hy)
-        for wave in waves:
-            rays = trace_normalized_rays(session, image, pupil, wave, field=field)
-            result = {
-                "configuration": int(session.oss.MCE.CurrentConfiguration),
-                "field": number, "field_x": x, "field_y": y,
-                "wavelength": wave, "wavelength_um": float(wavelengths.GetWavelength(wave).Wavelength),
-                **spot_statistics(rays, scale),
-            }
-            if path is not None:
-                chief = rays[0] if end == image else trace_normalized_rays(
-                    session, end, [(0.0, 0.0)], wave, field=field)[0]
-                length, opl = chief_path(session, start, end, wave, field, scale) if chief.valid else (None, None)
-                result.update(path_first_surface=start, path_last_surface=end, geometric_path_mm=length,
-                              optical_path_mm=opl, chief_valid=chief.valid, chief_error_code=chief.error_code,
-                              chief_vignetted_at=chief.vignetted_at,
-                              chief_x_mm=chief.x * scale if chief.valid else None,
-                              chief_y_mm=chief.y * scale if chief.valid else None)
-            rows.append(result)
+    for case, field in trace_cases(session, field_number, wave_number):
+        wave = case["wavelength"]
+        rays = trace_normalized_rays(session, image, pupil, wave, field=field)
+        result = dict(case, **spot_statistics(rays, scale))
+        if path is not None:
+            chief = rays[0] if end == image else trace_normalized_rays(
+                session, end, [(0.0, 0.0)], wave, field=field)[0]
+            length, opl = chief_path(session, start, end, wave, field, scale) if chief.valid else (None, None)
+            result.update(path_first_surface=start, path_last_surface=end, geometric_path_mm=length,
+                          optical_path_mm=opl, chief_valid=chief.valid, chief_error_code=chief.error_code,
+                          chief_vignetted_at=chief.vignetted_at,
+                          chief_x_mm=chief.x * scale if chief.valid else None,
+                          chief_y_mm=chief.y * scale if chief.valid else None)
+        rows.append(result)
     return rows
 
 

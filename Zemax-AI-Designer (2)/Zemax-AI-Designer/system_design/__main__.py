@@ -11,7 +11,7 @@ from pathlib import Path
 
 from system_design.design import PROJECT_ROOT, resolve_save_path
 from system_design.lens_builder import Design, run, validate
-from system_design.session import VALID_MODES, ZemaxSession
+from system_design.session import VALID_MODES, ZemaxSession, read_lens
 
 DESIGNS_DIR = PROJECT_ROOT / "my_designs"
 POLYGON_PATH = DESIGNS_DIR / "polygon_scanner.py"
@@ -174,12 +174,57 @@ def _add_mirror(args: argparse.Namespace) -> int:
                  base_configuration=args.base_configuration, debug=args.debug)
 
 
+def _inspect(args: argparse.Namespace) -> int:
+    from system_design.inspection import alignment_sheet, capture_snapshot, write_json
+
+    with read_lens(args.lens, isolate=args.all_configurations or args.configuration is not None) as (session, source):
+        snapshot = capture_snapshot(session, source, configuration=args.configuration,
+                                    all_configurations=args.all_configurations)
+    name = Path(source["file"]).stem or "untitled"
+    output = args.output or PROJECT_ROOT / "output" / "inspection" / f"{name}.json"
+    write_json(output, snapshot)
+    print(f"Saved {len(snapshot['configurations'])} configuration(s) to {output}")
+    if args.alignment_csv is not None:
+        alignment_sheet(snapshot, args.alignment_csv)
+        print(f"Saved alignment sheet to {args.alignment_csv}")
+    return 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    from system_design.inspection import compare_snapshots, read_snapshot, write_json
+
+    before, after = read_snapshot(args.before), read_snapshot(args.after)
+    changes = compare_snapshots(before, after)
+    for change in changes:
+        label = change["property"]
+        if change["kind"] in ("added", "removed"):
+            print(f"{change['kind'].capitalize()} {label}")
+        else:
+            print(f"{label}: {change['before']!r} -> {change['after']!r}")
+    print(f"{len(changes)} change(s).")
+    if args.output is not None:
+        write_json(args.output, {"before": before["source"], "after": after["source"], "changes": changes})
+        print(f"Saved {args.output}")
+    return 0
+
+
+def _diagnose(args: argparse.Namespace) -> int:
+    from system_design.diagnostics import export_diagnostics
+
+    with read_lens(args.lens, isolate=args.all_configurations or args.configuration is not None) as (session, source):
+        name = Path(source["file"]).stem or "untitled"
+        output = args.output_dir or PROJECT_ROOT / "output" / "diagnostics" / name
+        return export_diagnostics(session, output, surface=args.surface, samples_across=args.pupil_grid,
+                                  configuration=args.configuration, all_configurations=args.all_configurations,
+                                  field=args.field, wave=args.wave, mirror=args.mirror, plot=args.plot)
+
+
 def _parser() -> argparse.ArgumentParser:
     from my_designs._relay_sensitivity import DEFAULT_SPANS
 
     parser = argparse.ArgumentParser(
         prog="python -m system_design",
-        description="Build sequential and non-sequential designs in OpticStudio.",
+        description="Build, edit and measure optical systems in OpticStudio.",
     )
     parser.add_argument("--debug", action="store_true", help="Show Python tracebacks.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -209,10 +254,37 @@ def _parser() -> argparse.ArgumentParser:
     mirror.add_argument("--gap-before-mm", type=float, help="Distance to the mirror (default: centred in the gap).")
     mirror.add_argument("--clear-radius-mm", type=float, help="Circular clear radius at the mirror.")
     mirror.add_argument("--name", help="Mirror comment to use in OpticStudio and in reports.")
-    mirror.add_argument("--save-as", type=Path, help="New .zmx or .zos file for the staged copy.")
-    confirmation = mirror.add_mutually_exclusive_group()
-    confirmation.add_argument("--preview", action="store_true", help="Inspect the staged copy and discard it.")
-    confirmation.add_argument("--yes", action="store_true", help="Save the new file without an interactive prompt.")
+    move = commands.add_parser("move-axial", help="Stage an axial move of a lens or a group of surfaces.")
+    move.add_argument("--first", required=True, help="First moved surface number or comment.")
+    move.add_argument("--last", required=True, help="Last moved surface number or comment.")
+    move.add_argument("--offset-mm", required=True, type=float, help="Axial displacement in mm, positive along the beam.")
+    for command in (mirror, move):
+        command.add_argument("--save-as", type=Path, help="New .zmx or .zos file for the staged copy.")
+        confirmation = command.add_mutually_exclusive_group()
+        confirmation.add_argument("--preview", action="store_true", help="Check and discard the staged edit.")
+        confirmation.add_argument("--yes", action="store_true", help="Save the new file without an interactive prompt.")
+
+    inspect = commands.add_parser("inspect", help="Snapshot a sequential lens and optionally export an alignment sheet.")
+    inspect.add_argument("--output", type=Path, help="JSON snapshot (default: output/inspection/<lens>.json).")
+    inspect.add_argument("--alignment-csv", type=Path, help="Write surface positions and axes to this CSV.")
+
+    compare = commands.add_parser("compare", help="Compare two lens snapshots without OpticStudio.")
+    compare.add_argument("before", type=Path, help="Baseline .json snapshot from inspect.")
+    compare.add_argument("after", type=Path, help="Edited .json snapshot from inspect.")
+    compare.add_argument("--output", type=Path, help="Optional JSON file of the changes.")
+
+    diagnose = commands.add_parser("diagnose", help="Locate sequential ray clipping and export surface footprints.")
+    diagnose.add_argument("--surface", help="Also measure the footprint at this surface number or comment.")
+    diagnose.add_argument("--field", type=int, help="Field number (default: all fields).")
+    diagnose.add_argument("--wave", type=int, help="Wavelength number (default: all wavelengths).")
+    diagnose.add_argument("--mirror", help="Include the angles of this configured mirror, by number or comment.")
+    diagnose.add_argument("--output-dir", type=Path, help="Report folder (default: output/diagnostics/<lens>).")
+    diagnose.add_argument("--plot", action="store_true", help="Plot the worst sampled footprint (requires matplotlib).")
+    for command in (inspect, diagnose):
+        command.add_argument("lens", nargs="?", type=Path, help="Saved .zmx/.zos file (default: open OpticStudio lens).")
+        configurations = command.add_mutually_exclusive_group()
+        configurations.add_argument("--configuration", type=int, help="Configuration number (default: active).")
+        configurations.add_argument("--all-configurations", action="store_true", help="Read every configuration.")
 
     scan = commands.add_parser("scan-optos", help="Trace the SLO pupil scan and write a CSV.")
     scan.add_argument("--csv", type=Path, default=PROJECT_ROOT / "output" / "optos_slo_scan.csv",
@@ -257,7 +329,7 @@ def _parser() -> argparse.ArgumentParser:
     sweep.add_argument("--plan", action="store_true", help="Print the sweep cases offline.")
     sweep.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "relay_sensitivity",
                        help="Report folder (default: output/relay_sensitivity).")
-    for command in (analyze, sweep):
+    for command in (analyze, sweep, diagnose):
         command.add_argument("--pupil-grid", type=int, default=11, help="Odd pupil grid width (default: 11).")
 
     return parser
@@ -281,6 +353,21 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "add-mirror":
             return _add_mirror(args)
+
+        if args.command == "move-axial":
+            from system_design.motion import move_axial
+
+            return move_axial(args.first, args.last, args.offset_mm, ask_first=not args.yes,
+                              save_as=args.save_as, preview_only=args.preview, debug=args.debug)
+
+        if args.command == "inspect":
+            return _inspect(args)
+
+        if args.command == "compare":
+            return _compare(args)
+
+        if args.command == "diagnose":
+            return _diagnose(args)
 
         if args.command == "scan-optos":
             from my_designs.optos_slo.scan import run_scan

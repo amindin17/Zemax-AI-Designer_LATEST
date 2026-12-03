@@ -23,6 +23,7 @@ from system_design.configurations import (
     travel_sign,
 )
 from system_design.design import PROJECT_ROOT, resolve_save_path
+from system_design.geometry import surface_frame
 from system_design.lens_builder import _write_surface
 from system_design.optics import MirrorPose, Optic, orient_row
 from system_design.session import ZemaxSession, ZemaxSessionError, find_surface
@@ -99,13 +100,13 @@ class _Step:
 def _beam_direction(lde, index: int) -> str | None:
     """Global direction of travel at surface `index`, e.g. '-Y'. None if OpticStudio can't say."""
     try:
-        ok, _r11, _r12, r13, _r21, _r22, r23, _r31, _r32, r33, *_ = lde.GetGlobalMatrix(index, *([0.0] * 12))
+        frame = surface_frame(lde, index)
     except Exception:
         return None
-    if not ok:
+    if frame is None:
         return None
     sign = travel_sign(lde, index)
-    direction = (sign * r13, sign * r23, sign * r33)
+    direction = tuple(sign * value for value in frame.axis)
     axis = max(range(3), key=lambda i: abs(direction[i]))
     return f"{'+' if direction[axis] > 0 else '-'}{'XYZ'[axis]}"
 
@@ -404,19 +405,12 @@ def _save_copy(session: ZemaxSession, staged, output: Path) -> None:
                 raise
 
 
-def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: bool = False,
-          base_configuration: int | None = None, debug: bool = False) -> int:
-    """Preview edits on an isolated copy and optionally save it as a new lens."""
-    placements = list(placements)
-    if not placements:
-        print("Nothing to do. Add place(...) lines to EDITS in my_interrupt.py.")
-        return 0
+def _stage_edit(edit, *, ask_first: bool, save_as, preview_only: bool,
+                base_configuration: int | None, debug: bool) -> int:
     try:
         requested = resolve_save_path(save_as)
         print("Connecting to OpticStudio (Programming > Interactive Extension must say 'Waiting')...")
         with ZemaxSession("extension") as session:
-            import zospy as zp
-
             if session.oss.Mode != "Sequential":
                 raise ZemaxSessionError("Open a sequential system in OpticStudio first.")
             if str(session.system_data.Units.LensUnits) != "Millimeters":
@@ -428,40 +422,10 @@ def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: boo
                 raise FileExistsError(f"Choose a new filename for the edited copy. Already in use: {output}")
 
             print(f"Connected to: {model.name}")
-            constants = zp.constants.Editors.LDE
-            configured = any(p.poses for p in placements)
-            base = base_configuration
-            if configured and base is None:
-                base = int(session.oss.MCE.CurrentConfiguration)
+            base = int(session.oss.MCE.CurrentConfiguration) if base_configuration is None else base_configuration
             with session.copy_system() as staged:
-                lde = staged.LDE
-                if base is not None:
-                    select_configuration(staged.MCE, base)
-                resolved = [replace(p, optic=_resolve(staged, p.optic, constants)) for p in placements]
-                steps = [_plan(lde, placement) for placement in resolved]
-                if len({step.index for step in steps}) != len(steps):
-                    raise ValueError("Two optics are placed before the same surface. Run them one at a time.")
-                if configured:
-                    _check_configuration_conflicts(lde, staged.MCE, steps)
-
-                print("\nPlan:")
-                for number, step in enumerate(steps, start=1):
-                    print(f"  {number}. {step.summary}")
-                previous = [_geometry(lde.GetSurfaceAt(i), constants) for i in range(int(lde.NumberOfSurfaces))]
-                notes = []
-                for step in sorted(steps, key=lambda s: s.index, reverse=True):
-                    notes.extend(_apply_step(lde, step, constants))
-                _preview_changes(lde, previous, steps, constants)
-                if configured:
-                    mirrors = []
-                    for step, placement in zip(steps, resolved):
-                        if placement.poses:
-                            entry = _inserted_start(step, steps)
-                            mirrors.append(ConfiguredMirror(step.name, entry, travel_sign(lde, entry),
-                                                            placement.optic.mirror_pose, placement.poses))
-                    configure_mirrors(staged, mirrors, base, zp.constants.Editors)
-                for note in dict.fromkeys(notes):
-                    print(f"Note: {note}")
+                select_configuration(staged.MCE, base)
+                edit(staged)
                 if preview_only:
                     return 0
                 print(f"\nDestination: {output}")
@@ -476,3 +440,48 @@ def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: boo
             raise
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+
+
+def _apply_placements(staged, placements) -> None:
+    import zospy as zp
+
+    lde, mce = staged.LDE, staged.MCE
+    constants = zp.constants.Editors.LDE
+    configured = any(p.poses for p in placements)
+    resolved = [replace(p, optic=_resolve(staged, p.optic, constants)) for p in placements]
+    steps = [_plan(lde, placement) for placement in resolved]
+    if len({step.index for step in steps}) != len(steps):
+        raise ValueError("Two optics are placed before the same surface. Run them one at a time.")
+    if configured:
+        _check_configuration_conflicts(lde, mce, steps)
+
+    print("\nPlan:")
+    for number, step in enumerate(steps, start=1):
+        print(f"  {number}. {step.summary}")
+    previous = [_geometry(lde.GetSurfaceAt(i), constants) for i in range(int(lde.NumberOfSurfaces))]
+    notes = []
+    for step in sorted(steps, key=lambda s: s.index, reverse=True):
+        notes.extend(_apply_step(lde, step, constants))
+    _preview_changes(lde, previous, steps, constants)
+    if configured:
+        mirrors = []
+        for step, placement in zip(steps, resolved):
+            if placement.poses:
+                entry = _inserted_start(step, steps)
+                mirrors.append(ConfiguredMirror(step.name, entry, travel_sign(lde, entry),
+                                                placement.optic.mirror_pose, placement.poses))
+        configure_mirrors(staged, mirrors, int(mce.CurrentConfiguration), zp.constants.Editors)
+    for note in dict.fromkeys(notes):
+        print(f"Note: {note}")
+
+
+def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: bool = False,
+          base_configuration: int | None = None, debug: bool = False) -> int:
+    """Preview edits on an isolated copy and optionally save it as a new lens."""
+    placements = list(placements)
+    if not placements:
+        print("Nothing to do. Add place(...) lines to EDITS in my_interrupt.py.")
+        return 0
+    return _stage_edit(lambda staged: _apply_placements(staged, placements), ask_first=ask_first,
+                       save_as=save_as, preview_only=preview_only, base_configuration=base_configuration,
+                       debug=debug)

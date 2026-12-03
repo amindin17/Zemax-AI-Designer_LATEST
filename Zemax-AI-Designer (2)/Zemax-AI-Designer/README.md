@@ -82,6 +82,13 @@ under a new filename. Use `add-mirror` to create galvo scan poses or alternate
 fold layouts in the native Multiple Configuration Editor. Use
 `analyze --all-configurations` to trace the poses in a saved sequential lens.
 
+| I want to… | Command |
+|---|---|
+| Show a colleague or AI what I edited in the Lens Data Editor | `inspect` before and after, then `compare` |
+| Find the aperture clipping a scan pose | `diagnose --all-configurations` |
+| Shift a lens and hold the detector plane in place | `move-axial` |
+| Export surface positions and orientations for alignment | `inspect --alignment-csv` |
+
 ```powershell
 python -m system_design analyze singlet --field 1 --wave 2
 python -m system_design analyze achromatic_relay --diffraction

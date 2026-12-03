@@ -6,6 +6,7 @@ import math
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from system_design.geometry import surface_frame
 from system_design.optics import MirrorPose
 from system_design.session import find_surface
 
@@ -96,12 +97,12 @@ def _link_exit(lde, mirror: ConfiguredMirror, column, constants) -> None:
 
 def _position(lde, surface: int) -> str | None:
     try:
-        ok, *matrix = lde.GetGlobalMatrix(surface, *([0.0] * 12))
+        frame = surface_frame(lde, surface)
     except Exception:
         return None
-    if not ok:
+    if frame is None:
         return None
-    return "(" + ", ".join(f"{float(v):+.3f}" for v in matrix[-3:]) + ") mm"
+    return "(" + ", ".join(f"{v:+.3f}" for v in frame.origin) + ") mm"
 
 
 def configure_mirrors(system, mirrors: list[ConfiguredMirror], base: int, constants) -> None:

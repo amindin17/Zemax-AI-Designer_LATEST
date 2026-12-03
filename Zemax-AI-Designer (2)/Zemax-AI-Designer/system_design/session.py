@@ -5,6 +5,7 @@ import atexit
 import math
 import warnings
 from contextlib import contextmanager
+from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -290,6 +291,32 @@ class ZemaxSession:
                 raise ZemaxSessionError(f"OpticStudio did not confirm the saved file at {full}.")
         else:
             oss.save()
+
+
+@contextmanager
+def read_lens(path: Path | None = None, *, isolate: bool = False):
+    """Read a saved lens or the open GUI model, with a copy for configuration switches."""
+    if path is not None:
+        path = Path(path).expanduser()
+        if path.suffix.lower() not in (".zmx", ".zos") or not path.is_file():
+            raise ValueError(f"Select an existing .zmx or .zos lens: {path}")
+    with ZemaxSession("extension" if path is None else "standalone") as session:
+        if path is not None:
+            session.load(path)
+        if session.oss.Mode != "Sequential":
+            raise ValueError("Open a sequential lens for this command.")
+        source = {"file": str(session.oss.SystemFile or ""), "modified": bool(session.oss.NeedsSave)}
+        if path is None and isolate:
+            from system_design.configurations import select_configuration
+
+            active = int(session.oss.MCE.CurrentConfiguration)
+            with session.copy_system() as staged:
+                view = copy(session)
+                view.oss = staged
+                select_configuration(staged.MCE, active)
+                yield view, source
+        else:
+            yield session, source
 
 
 def connect(mode: str = "extension") -> ZemaxSession:

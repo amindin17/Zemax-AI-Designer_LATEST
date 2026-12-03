@@ -75,6 +75,82 @@ the insertion needs to rewrite, the preview identifies that conflict.
 Choose an insertion point that uses a different gap, or make the edit in
 a model with geometry you can change.
 
+## Compare a manual edit
+
+Open `reference_models/relay_4f.zmx` and enable **Programming → Interactive
+Extension**. Capture a baseline, then make an edit in OpticStudio, such as
+changing the front radius of lens 2. Enable Interactive Extension again
+and run the second `inspect` command. A saved `.zmx` or `.zos` path after
+`inspect` is also accepted.
+
+```powershell
+python -m system_design inspect --output output/before.json
+python -m system_design inspect --output output/after.json --alignment-csv output/alignment.csv
+python -m system_design compare output/before.json output/after.json --output output/changes.json
+```
+
+`inspect` captures the current state, including unsaved GUI edits. The
+snapshot records surfaces, spacing, glass, apertures, fields, wavelengths,
+and coordinate transforms. Lengths in the surface table are in mm.
+`compare` runs offline and reports changed values, added surfaces and removed
+surfaces. It can match surfaces by saved labels within the same file and by
+unique comments across files. Give key surfaces unique comments, especially
+before saving the lens under a new filename.
+
+Use the same configuration selection in both snapshots. Add
+`--all-configurations` to include every pose, or use `--configuration 2`
+for a specific pose. The alignment CSV gives each surface vertex in global
+XYZ, the local Z axis and local X direction for clocking, and the clear and
+mechanical semi-diameters. Reference those coordinates to the
+OpticStudio global reference surface listed in the CSV.
+
+## Find what clips a scan
+
+```powershell
+python -m system_design diagnose output/relay_galvo.zmx --all-configurations --mirror "scan mirror"
+```
+
+The command also works on an open sequential lens with Interactive Extension
+enabled when you omit the filename. The default report folder is
+`output/diagnostics/relay_galvo/` for the example above.
+
+| Report | What to look for |
+|---|---|
+| `ray_summary.csv` | Pass fraction and separate counts of vignetted rays and trace failures for each configuration, field and wavelength |
+| `clipping_surfaces.csv` | Counts grouped by the first surface that clips a ray, with aperture shape, size and decentre where available |
+| `footprints.csv` | Sample coordinates in the surface's local frame, with blank positions for rays without an intercept there |
+
+Use `--surface "Fourier plane"` to include a footprint at a named plane even
+when it has no assigned clipping. Use `--pupil-grid 21` for finer sampling and
+`--plot` with Matplotlib installed for a PNG of the worst case. The dashed line
+shows the native aperture outline or the clear semi-diameter. The pass
+fraction describes equal-weight geometric ray samples through the lens's
+configured pupil. Compare individual scan poses using the same sampling and
+aperture settings.
+
+## Shift a lens along the beam
+
+Open a fresh copy of `reference_models/relay_4f.zmx` and enable Interactive
+Extension. This moves both surfaces of lens 2 by 0.1 mm towards the image.
+
+```powershell
+python -m system_design move-axial --first "lens 2 (f=40) front" --last "lens 2 (f=40) back" --offset-mm 0.1 --preview
+python -m system_design move-axial --first "lens 2 (f=40) front" --last "lens 2 (f=40) back" --offset-mm 0.1 --save-as output/relay_shifted.zmx
+```
+
+Use a negative offset to move upstream. Select a contiguous, straight group
+with an editable air gap at each end. The command lengthens one gap and
+shortens the other, then checks the motion and image plane in every
+configuration. If a solve defines either gap, the preview identifies the
+conflict. To save the verified copy, review the two gap changes and enter
+`y` at the prompt. Open the new lens in OpticStudio to compare it with
+the baseline.
+
+From Python, use `system_design.motion.move_axial()` for the same staged
+edit. `system_design.inspection` provides `capture_snapshot()` and
+`compare_snapshots()`, and `system_design.diagnostics` provides
+`export_diagnostics()` for an existing Zemax session.
+
 ## Check the spot and optical path
 
 ```powershell
