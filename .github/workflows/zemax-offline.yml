@@ -1,0 +1,27 @@
+name: Zemax offline checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: "Zemax-AI-Designer (2)/Zemax-AI-Designer"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Validate prescriptions
+        run: python -B -S -m system_design check
+      - name: Run offline tests
+        run: python -B -S -m unittest discover -s tests
