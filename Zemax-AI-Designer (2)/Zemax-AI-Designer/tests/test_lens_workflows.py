@@ -22,7 +22,8 @@ from system_design.session import ZemaxSession, read_lens
 IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 SIDEWAYS = (0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0)
 SURFACE_COLUMNS = Record(Par1=1, Par2=2, Par3=3, Par4=4, Par5=5, Par6=6)
-ZOSPY = Record(constants=Record(Editors=Record(LDE=Record(SurfaceColumn=SURFACE_COLUMNS))))
+ZOSPY = Record(constants=Record(Editors=Record(LDE=Record(
+    SurfaceColumn=SURFACE_COLUMNS, TiltDecenterOrderType=Record(Decenter_Tilt="decentre first")))))
 
 
 def surface(comment, label, thickness=0.0, material=""):
@@ -71,6 +72,52 @@ class Configurations:
 
     def SetCurrentConfiguration(self, number):
         self.CurrentConfiguration = number
+
+
+class AlignmentEditor(Editor):
+    """Fake native insertion with stable surface IDs and a known local transform."""
+
+    def __init__(self, mce, *, drift=False, reject_large_x=False):
+        super().__init__()
+        self.mce, self.drift, self.reject_large_x = mce, drift, reject_large_x
+        self.edit = None
+        self.poses = {}
+        for index, row in enumerate(self.rows):
+            row.uid = index + 100
+            self.poses[row.uid] = super().GetGlobalMatrix(index)
+
+    def GetId(self, index):
+        return self.rows[index].uid
+
+    def GetGlobalMatrix(self, index):
+        uid = self.GetId(index)
+        pose = self.poses[uid]
+        if self.drift and uid == 104 and self.edit and self.mce.CurrentConfiguration == 2:
+            return (*pose[:-1], pose[-1] + 0.1)
+        return pose
+
+    def GetTool_TiltDecenterElements(self):
+        return Record()
+
+    def RunTool_TiltDecenterElements(self, settings):
+        if self.reject_large_x and settings.DecenterX > 0.075:
+            return Record(Message="test trial rejected")
+        self.edit = settings
+        start, finish = settings.FirstSurface, settings.LastSurface
+        angle = math.radians(settings.TiltX)
+        c, s = math.cos(angle), math.sin(angle)
+        r = (1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c)
+        pivot_z = self.poses[self.GetId(start)][-1] + settings.PivotZ
+        for index in range(start, finish + 1):
+            uid = self.GetId(index)
+            dz = self.poses[uid][-1] - pivot_z
+            self.poses[uid] = (True, *r, settings.DecenterX, settings.DecenterY - s*dz, pivot_z + c*dz)
+        for index, uid in ((finish + 1, 500), (start, 501)):
+            row = surface(settings.CoordinateBreakComment, 0)
+            row.uid, row.TypeName = uid, "Coordinate Break"
+            self.rows.insert(index, row)
+            self.poses[uid] = (True, *IDENTITY, 0.0, 0.0, pivot_z)
+        return None
 
 
 def make_session():
@@ -235,6 +282,84 @@ class LensWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Configuration 2: .* geometry at surface 4"):
             _translate(system, 2, 3, 0.1)
         self.assertEqual(system.MCE.CurrentConfiguration, 1)
+
+    def test_group_alignment_inserts_breaks_and_keeps_the_image_vertex(self):
+        session = make_session()
+        mce = Configurations()
+        staged = Record(SystemID=2, LDE=AlignmentEditor(mce), MCE=mce, update_status=Mock(),
+                        close=Mock(return_value=True), save_as=Mock())
+        session.oss.copy_system = Mock(return_value=staged)
+        fixed_image = staged.LDE.GetGlobalMatrix(4)
+        with patch.object(ZemaxSession, "open", return_value=session), patch.dict(sys.modules, {"zospy": ZOSPY}):
+            result = self.command("align-group", "--first", "front", "--last", "back", "--dy-mm", 0.05,
+                                  "--tilt-x-deg", 0.2, "--pivot-z-mm", 2.5, "--preview")
+        self.assertIn("Aligned surfaces 3 through 4", result)
+        self.assertIn("2 configuration(s)", result)
+        self.assertEqual(staged.LDE.NumberOfSurfaces, 7)
+        self.assertEqual(staged.LDE.GetGlobalMatrix(6), fixed_image)
+        self.assertEqual(staged.LDE.edit.Order, "decentre first")
+        self.assertEqual(staged.LDE.edit.PivotZ, 2.5)
+        self.assertEqual(session.lde.NumberOfSurfaces, 5)
+        staged.save_as.assert_not_called()
+        staged.close.assert_called_once_with(saveifneeded=False)
+
+    def test_group_alignment_rejects_unplanned_image_motion_in_any_pose(self):
+        session = make_session()
+        mce = Configurations()
+        mce.CurrentConfiguration = 1
+        session.oss.MCE.CurrentConfiguration = 1
+        staged = Record(SystemID=2, LDE=AlignmentEditor(mce, drift=True), MCE=mce, update_status=Mock(),
+                        close=Mock(return_value=True), save_as=Mock())
+        session.oss.copy_system = Mock(return_value=staged)
+        with patch.object(ZemaxSession, "open", return_value=session), patch.dict(sys.modules, {"zospy": ZOSPY}):
+            result = self.command("align-group", "--first", "front", "--last", "back", "--tilt-x-deg", 0.2,
+                                  "--yes", expected_status=1)
+        self.assertIn("Configuration 2: unplanned position or orientation change at surface 4", result)
+        self.assertEqual(staged.MCE.CurrentConfiguration, 1)
+        self.assertEqual(session.lde.NumberOfSurfaces, 5)
+        staged.save_as.assert_not_called()
+        staged.close.assert_called_once_with(saveifneeded=False)
+
+    def test_alignment_sweep_preserves_successful_trials_and_checks_both_signs(self):
+        session = make_session()
+        copies = []
+
+        def new_copy():
+            mce = Configurations()
+            copy = Record(SystemID=len(copies) + 2, Mode="Sequential", MCE=mce,
+                          LDE=AlignmentEditor(mce, reject_large_x=True), SystemData=session.system_data,
+                          update_status=Mock(), close=Mock(return_value=True))
+            copies.append(copy)
+            return copy
+
+        def trace(view, index, pupil, wave, *, field):
+            edit = view.lde.edit
+            assert index == view.lde.NumberOfSurfaces - 1
+            shift = max(abs(edit.DecenterX), abs(edit.DecenterY)) if edit else 0.0
+            spread = 0.02 + 0.5 * shift
+            return [TracedRay(0, 0, x*spread, y*spread, 0.0, 0.0, 1.0) for x, y in pupil]
+
+        session.oss.copy_system = Mock(side_effect=new_copy)
+        with tempfile.TemporaryDirectory() as directory, patch.object(ZemaxSession, "open", return_value=session), \
+                patch.dict(sys.modules, {"zospy": ZOSPY}), patch("system_design.report.trace_normalized_rays", side_effect=trace):
+            output = Path(directory)
+            self.command("sweep-alignment", "--first", "front", "--last", "back", "--pupil-grid", 3,
+                         "--steps", 5, "--decenter-mm", 0.1, "--tilt-deg", 0, "--max-rms-um", 50,
+                         "--output-dir", output, expected_status=1)
+            with (output / "alignment_ranking.csv").open(newline="", encoding="utf-8") as stream:
+                x_dec, y_dec = list(csv.DictReader(stream))
+            self.assertEqual((x_dec["axis"], x_dec["failed_trials"]), ("decenter_x", "1"))
+            self.assertEqual((y_dec["axis"], y_dec["passing_symmetric_span"]), ("decenter_y", "0.05"))
+            with (output / "alignment_trials.csv").open(newline="", encoding="utf-8") as stream:
+                rejected = [row for row in csv.DictReader(stream) if row["error"]]
+                self.assertEqual([(r["axis"], r["offset"]) for r in rejected], [("decenter_x", "0.1")])
+            with (output / "alignment_sweep.csv").open(newline="", encoding="utf-8") as stream:
+                self.assertEqual(len(list(csv.DictReader(stream))), 16)
+        self.assertEqual(len(copies), 9)
+        self.assertEqual(session.oss.MCE.CurrentConfiguration, 2)
+        self.assertEqual(session.lde.NumberOfSurfaces, 5)
+        for copy in copies:
+            copy.close.assert_called_once_with(saveifneeded=False)
 
     def test_refocus_chooses_a_shared_plane_without_trading_away_baseline_rays(self):
         session = make_session()

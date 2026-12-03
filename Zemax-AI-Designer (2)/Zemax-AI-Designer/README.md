@@ -88,6 +88,8 @@ fold layouts in the native Multiple Configuration Editor. Use
 | Find the aperture clipping a scan pose | `diagnose --all-configurations` |
 | Shift a lens and hold the detector plane in place | `move-axial` |
 | Export surface positions and orientations for alignment | `inspect --alignment-csv` |
+| Tilt or decentre a group using native coordinate breaks | `align-group` |
+| Find which alignment error affects the design most | Run `my_alignment.py` in PyCharm, or use `sweep-alignment` |
 | Tune the image plane of the lens open in OpticStudio | Run `my_focus.py` in PyCharm, or use `refocus` |
 | Check spot size and ray coverage targets, or compare two analyses | `review-analysis` |
 

@@ -32,6 +32,15 @@ class SurfaceFrame:
     def axis(self) -> tuple[float, float, float]:
         return self.rotation[2], self.rotation[5], self.rotation[8]
 
+    def relative_to(self, reference: SurfaceFrame) -> SurfaceFrame:
+        """Express this frame in another surface's local coordinates."""
+        basis = [reference.rotation[i::3] for i in range(3)]
+        columns = [self.rotation[i::3] for i in range(3)]
+        offset = tuple(a - b for a, b in zip(self.origin, reference.origin))
+        origin = tuple(math.fsum(a * b for a, b in zip(axis, offset)) for axis in basis)
+        rotation = tuple(math.fsum(a * b for a, b in zip(axis, column)) for axis in basis for column in columns)
+        return SurfaceFrame(origin, rotation)
+
 
 def surface_frame(lde, surface: int, scale: float = 1.0) -> SurfaceFrame | None:
     """Read the vertex and local frame in OpticStudio's global coordinates."""
@@ -44,6 +53,27 @@ def surface_frame(lde, surface: int, scale: float = 1.0) -> SurfaceFrame | None:
         return None
     return SurfaceFrame(tuple(float(value) * scale for value in matrix[9:]),
                         tuple(float(value) for value in matrix[:9]))
+
+
+@dataclass(frozen=True)
+class SurfaceGeometry:
+    frame: SurfaceFrame
+    thickness: float
+    radius: float
+    conic: float
+
+
+def surface_geometry(lde, surface: int) -> SurfaceGeometry:
+    """Read the frame and the three shape values used to verify lens edits."""
+    frame = surface_frame(lde, surface)
+    if frame is None:
+        raise ValueError(f"OpticStudio did not return a global frame for surface {surface}.")
+    row = lde.GetSurfaceAt(surface)
+    return SurfaceGeometry(frame, float(row.Thickness), float(row.Radius), float(row.Conic))
+
+
+def same_frame(a: SurfaceFrame, b: SurfaceFrame) -> bool:
+    return math.dist(a.origin, b.origin) <= 1e-7 and math.dist(a.rotation, b.rotation) <= 1e-9
 
 
 APERTURE_SHAPES = {

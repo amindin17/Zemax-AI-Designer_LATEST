@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 
 from system_design.configurations import (
     editable_thickness,
@@ -13,7 +12,7 @@ from system_design.configurations import (
     select_configuration,
     travel_sign,
 )
-from system_design.geometry import SurfaceFrame, surface_frame
+from system_design.geometry import SurfaceGeometry, surface_geometry
 from system_design.interrupt import INFINITE, _stage_edit
 from system_design.session import find_surface
 from system_design.settings import _num
@@ -21,24 +20,10 @@ from system_design.settings import _num
 POSITION_TOLERANCE_MM = 1e-7
 
 
-@dataclass(frozen=True)
-class _SurfaceGeometry:
-    frame: SurfaceFrame
-    thickness: float
-    radius: float
-    conic: float
-
-
-def _geometry(lde, reference: int) -> dict[int, _SurfaceGeometry]:
+def _geometry(lde, reference: int) -> dict[int, SurfaceGeometry]:
     # Include the object only if it is the fixed reference for this move.
-    geometry = {}
-    for index in range(0 if reference == 0 else 1, int(lde.NumberOfSurfaces)):
-        row = lde.GetSurfaceAt(index)
-        frame = surface_frame(lde, index)
-        if frame is None:
-            raise ValueError(f"OpticStudio did not return a global frame for surface {index}.")
-        geometry[index] = _SurfaceGeometry(frame, float(row.Thickness), float(row.Radius), float(row.Conic))
-    return geometry
+    indices = range(0 if reference == 0 else 1, int(lde.NumberOfSurfaces))
+    return {index: surface_geometry(lde, index) for index in indices}
 
 
 def _new_gaps(lde, first: int, last: int, offset: float, configuration: int) -> tuple[float, float]:

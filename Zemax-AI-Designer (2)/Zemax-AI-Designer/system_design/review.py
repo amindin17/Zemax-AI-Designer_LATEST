@@ -134,18 +134,23 @@ def _exceeds(value: float, limit: float) -> bool:
     return value > limit and not math.isclose(value, limit, rel_tol=1e-12, abs_tol=1e-9)
 
 
+def measurement_issues(row: dict, limits: AnalysisLimits) -> list[str]:
+    """Check absolute spot and pupil requirements for a measured ray case."""
+    issues = []
+    rms = _rms(row)
+    if rms is None:
+        issues.append("RMS spot unmeasurable")
+    elif limits.max_rms_um is not None and _exceeds(rms, limits.max_rms_um):
+        issues.append("RMS spot exceeds limit")
+    if limits.min_pass_fraction is not None and _exceeds(limits.min_pass_fraction, row["pupil_pass_fraction"]):
+        issues.append("pupil pass fraction below limit")
+    return issues
+
+
 def _review_case(key, current: dict, baseline: dict, has_baseline: bool, limits: AnalysisLimits) -> dict:
-    reasons = []
+    reasons = measurement_issues(current, limits) if current else ["case missing from current report"]
     rms, old_rms = _rms(current), _rms(baseline)
     coverage, old_coverage = current.get("pupil_pass_fraction"), baseline.get("pupil_pass_fraction")
-    if not current:
-        reasons.append("case missing from current report")
-    elif rms is None:
-        reasons.append("RMS spot unmeasurable")
-    elif limits.max_rms_um is not None and _exceeds(rms, limits.max_rms_um):
-        reasons.append("RMS spot exceeds limit")
-    if coverage is not None and limits.min_pass_fraction is not None and _exceeds(limits.min_pass_fraction, coverage):
-        reasons.append("pupil pass fraction below limit")
 
     rms_delta = pass_delta = opl_delta = None
     if has_baseline and current:

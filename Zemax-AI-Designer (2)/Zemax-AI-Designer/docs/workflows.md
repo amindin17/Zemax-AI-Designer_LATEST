@@ -151,6 +151,52 @@ edit. `system_design.inspection` provides `capture_snapshot()` and
 `compare_snapshots()`, and `system_design.diagnostics` provides
 `export_diagnostics()` for an existing Zemax session.
 
+## Tilt or decentre a lens group
+
+Open `reference_models/relay_4f.zmx` in OpticStudio and enable
+**Programming → Interactive Extension**. Use the surface comments or numbers
+to select an air-spaced group. This example decentres lens 2 in local Y and
+tilts it about local X.
+
+```powershell
+python -m system_design align-group --first "lens 2 (f=40) front" --last "lens 2 (f=40) back" --dy-mm 0.05 --tilt-x-deg 0.1 --preview
+```
+
+OpticStudio adds the coordinate breaks around the group. The command checks
+the group's internal geometry and the surrounding optics in each
+configuration. The pivot defaults to the first surface vertex. Use
+`--pivot-z-mm 2.5` to move it 2.5 mm along that surface's local Z. Replace
+`--preview` with `--save-as output/aligned.zmx` and approve the prompt to
+write a separate lens file.
+[OpticStudio Tilt/Decenter Elements](https://ansyshelp.ansys.com/public/Views/Secured/Zemax/v252/en/OpticStudio_User_Guide/OpticStudio_Help/topics/Tilt_Decenter_Elements.html)
+
+## Rank alignment errors
+
+1. Open `reference_models/relay_4f.zmx` and enable Interactive Extension.
+2. Run `my_alignment.py` in PyCharm. It tests lens 2 at nominal, then sweeps
+   local X and Y decentre, X and Y tilt, and axial spacing one at a time.
+   Update `FIRST_SURFACE` and `LAST_SURFACE` to test your own lens group.
+3. Open `output/alignment_sweep/alignment_ranking.csv`. The ranking prioritises
+   failed measurements and pupil loss, then the largest increase in RMS spot
+   radius. `alignment_trials.csv` gives each offset's worst case.
+   `alignment_sweep.csv` includes spot, pupil pass fraction and centroid shift
+   for every measured configuration, field and wavelength.
+
+Each trial uses its own copy of the starting model. Use physical clear
+apertures when evaluating clipping. Set `MAX_RMS_UM` or `MIN_PASS_FRACTION`
+in the runner to see the largest tested symmetric span that meets those
+limits for every measured case. The span applies to the sampled positions
+and to one axis at a time. Use `RUN_SWEEP = False` in the same runner to
+preview a single tilt and decentre.
+
+The equivalent terminal command accepts an open lens or a saved lens filename
+after `sweep-alignment`. Add `--plan` to see the offsets offline, or use
+`--configuration`, `--field` and `--wave` to limit the ray measurements.
+
+```powershell
+python -m system_design sweep-alignment --first "lens 2 (f=40) front" --last "lens 2 (f=40) back" --axial-mm 0.1
+```
+
 ## Refocus an open lens
 
 1. Open `reference_models/relay_4f.zmx` in OpticStudio and save a working

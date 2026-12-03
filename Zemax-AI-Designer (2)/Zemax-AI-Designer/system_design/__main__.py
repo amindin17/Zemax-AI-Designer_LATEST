@@ -259,6 +259,12 @@ def _parser() -> argparse.ArgumentParser:
     move.add_argument("--last", required=True, help="Last moved surface number or comment.")
     move.add_argument("--offset-mm", required=True, type=float, help="Axial displacement in mm, positive along the beam.")
 
+    align = commands.add_parser("align-group", help="Stage a tilt or decentre of an air-spaced group.")
+    align.add_argument("--dx-mm", type=float, default=0.0, help="Decentre along local X in mm.")
+    align.add_argument("--dy-mm", type=float, default=0.0, help="Decentre along local Y in mm.")
+    for axis in "xyz":
+        align.add_argument(f"--tilt-{axis}-deg", type=float, default=0.0, help=f"Tilt about local {axis.upper()} in degrees.")
+
     focus = commands.add_parser("refocus", help="Find a shared image-plane position for the open sequential lens.")
     focus.add_argument("--span-mm", type=float, default=1.0, help="Search this far on each side (default: 1 mm).")
     focus.add_argument("--steps", type=int, default=9, help="Odd number of sampled focus positions (default: 9).")
@@ -266,7 +272,7 @@ def _parser() -> argparse.ArgumentParser:
                        help="Minimum sampled pupil pass fraction per case, between 0 and 1.")
     focus.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "refocus",
                        help="Trial and before/after CSV folder (default: output/refocus).")
-    for command in (mirror, move, focus):
+    for command in (mirror, move, align, focus):
         command.add_argument("--save-as", type=Path, help="New .zmx or .zos file for the staged copy.")
         confirmation = command.add_mutually_exclusive_group()
         confirmation.add_argument("--preview", action="store_true", help="Check and discard the staged edit.")
@@ -334,6 +340,27 @@ def _parser() -> argparse.ArgumentParser:
     review.add_argument("--output", type=Path, default=PROJECT_ROOT / "output" / "analysis_review.csv",
                         help="Pass/fail and differences CSV (default: output/analysis_review.csv).")
 
+    alignment = commands.add_parser("sweep-alignment", help="Measure and rank alignment errors on a lens group.")
+    alignment.add_argument("lens", nargs="?", type=Path, help="Saved .zmx or .zos file (default: open OpticStudio lens).")
+    alignment.add_argument("--decenter-mm", type=float, default=0.05, help="Local X and Y half-span (default: 0.05 mm).")
+    alignment.add_argument("--tilt-deg", type=float, default=0.1, help="Local X and Y tilt half-span (default: 0.1 degrees).")
+    alignment.add_argument("--roll-deg", type=float, default=0.0, help="Local Z tilt half-span (default: off).")
+    alignment.add_argument("--axial-mm", type=float, default=0.0, help="Axial movement half-span (default: off).")
+    alignment.add_argument("--steps", type=int, default=3, help="Odd number of samples per axis (default: 3).")
+    alignment.add_argument("--configuration", type=int, help="Configuration to measure (default: all).")
+    alignment.add_argument("--field", type=int, help="Field number to measure (default: all).")
+    alignment.add_argument("--wave", type=int, help="Wavelength number to measure (default: all).")
+    alignment.add_argument("--max-rms-um", type=float, help="Maximum geometrical RMS spot radius per case in µm.")
+    alignment.add_argument("--min-pass-fraction", type=float, help="Minimum sampled pupil pass fraction from 0 to 1.")
+    alignment.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "alignment_sweep",
+                           help="CSV destination (default: output/alignment_sweep).")
+    alignment.add_argument("--plan", action="store_true", help="Print the trial offsets without OpticStudio.")
+    for command in (align, alignment):
+        command.add_argument("--first", required=True, help="First group surface number or comment.")
+        command.add_argument("--last", required=True, help="Last group surface number or comment.")
+        command.add_argument("--pivot-z-mm", type=float, default=0.0,
+                             help="Pivot offset in the first surface's local Z (default: 0 mm at the vertex).")
+
     sweep = commands.add_parser("sweep-relay", help="Rank the 4f relay's alignment sensitivities.")
     sweep.add_argument("--spacing-mm", type=float, default=DEFAULT_SPANS["spacing"],
                        help="Lens 2 axial span (default: ±%(default)g mm).")
@@ -347,7 +374,7 @@ def _parser() -> argparse.ArgumentParser:
     sweep.add_argument("--plan", action="store_true", help="Print the sweep cases offline.")
     sweep.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "relay_sensitivity",
                        help="Report folder (default: output/relay_sensitivity).")
-    for command in (analyze, sweep, diagnose, focus):
+    for command in (analyze, sweep, diagnose, focus, alignment):
         command.add_argument("--pupil-grid", type=int, default=11, help="Odd pupil grid width (default: 11).")
 
     return parser
@@ -377,6 +404,14 @@ def main(argv: list[str] | None = None) -> int:
 
             return move_axial(args.first, args.last, args.offset_mm, ask_first=not args.yes,
                               save_as=args.save_as, preview_only=args.preview, debug=args.debug)
+
+        if args.command == "align-group":
+            from system_design.alignment import Alignment, align_group
+
+            alignment = Alignment(dx_mm=args.dx_mm, dy_mm=args.dy_mm, tilt_x_deg=args.tilt_x_deg,
+                                  tilt_y_deg=args.tilt_y_deg, tilt_z_deg=args.tilt_z_deg, pivot_z_mm=args.pivot_z_mm)
+            return align_group(args.first, args.last, alignment, ask_first=not args.yes,
+                               save_as=args.save_as, preview_only=args.preview, debug=args.debug)
 
         if args.command == "refocus":
             from system_design.focus import refocus
@@ -419,6 +454,16 @@ def main(argv: list[str] | None = None) -> int:
                                     max_rms_increase_um=args.max_rms_increase_um,
                                     max_opl_change_mm=args.max_opl_change_mm)
             return review_analysis(args.current, args.output, baseline=args.baseline, limits=limits)
+
+        if args.command == "sweep-alignment":
+            from system_design.alignment_sweep import sweep_alignment
+
+            return sweep_alignment(args.first, args.last, lens=args.lens, decenter_mm=args.decenter_mm,
+                                   tilt_deg=args.tilt_deg, axial_mm=args.axial_mm, roll_deg=args.roll_deg,
+                                   pivot_z_mm=args.pivot_z_mm, steps=args.steps, samples_across=args.pupil_grid,
+                                   configuration=args.configuration, field=args.field, wave=args.wave,
+                                   max_rms_um=args.max_rms_um, min_pass_fraction=args.min_pass_fraction,
+                                   output=args.output_dir, plan_only=args.plan, debug=args.debug)
 
         if args.command == "sweep-relay":
             from my_designs._relay_sensitivity import sweep
