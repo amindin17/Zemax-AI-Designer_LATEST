@@ -245,6 +245,14 @@ class ZemaxSession:
             except Exception as exc:
                 warnings.warn(f"Could not close the staged copy: {exc}", stacklevel=2)
 
+    @contextmanager
+    def staged_session(self):
+        """Expose the staged system through the usual lens and analysis helpers."""
+        with self.copy_system() as staged:
+            view = copy(self)
+            view.oss = staged
+            yield view
+
     def new(self) -> None:
         """Start a fresh sequential system, protecting unsaved work in the GUI."""
         oss = self._require_oss()
@@ -310,10 +318,8 @@ def read_lens(path: Path | None = None, *, isolate: bool = False):
             from system_design.configurations import select_configuration
 
             active = int(session.oss.MCE.CurrentConfiguration)
-            with session.copy_system() as staged:
-                view = copy(session)
-                view.oss = staged
-                select_configuration(staged.MCE, active)
+            with session.staged_session() as view:
+                select_configuration(view.oss.MCE, active)
                 yield view, source
         else:
             yield session, source

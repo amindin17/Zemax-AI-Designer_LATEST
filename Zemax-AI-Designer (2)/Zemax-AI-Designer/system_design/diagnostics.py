@@ -104,7 +104,7 @@ def export_diagnostics(session, output: Path, *, surface=None, samples_across: i
             scale = lens_scale(session.system_data)
             pose = {} if mirror is None else read_mirror_pose(session.oss, mirror)
             for case, field_coordinates in trace_cases(session, field, wave):
-                metadata = dict(case, **pose)
+                metadata = dict(case, pupil_grid=samples_across, **pose)
                 wavelength = case["wavelength"]
                 image_rays = trace_normalized_rays(session, image, pupil, wavelength, field=field_coordinates)
                 statistics = spot_statistics(image_rays, scale)

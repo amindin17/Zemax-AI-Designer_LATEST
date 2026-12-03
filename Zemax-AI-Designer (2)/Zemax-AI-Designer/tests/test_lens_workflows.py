@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 from system_design.__main__ import main
 from system_design.analysis import TracedRay
 from system_design.motion import _translate
+from system_design.report import write_rows
 from system_design.session import ZemaxSession, read_lens
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
@@ -76,7 +77,7 @@ def make_session():
     field = Record(X=0.0, Y=0.0, Weight=1.0)
     wave = Record(Wavelength=0.5876, Weight=1.0, IsPrimary=True)
     data = Record(Units=Record(LensUnits="Millimeters"), Aperture=Record(ApertureType="EntrancePupilDiameter",
-                                                                        ApertureValue=6.0),
+                                                                        ApertureValue=6.0, AfocalImageSpace=False),
                   Fields=Record(NumberOfFields=1, GetField=lambda _: field, GetFieldType=lambda: "Angle"),
                   Wavelengths=Record(NumberOfWavelengths=1, GetWavelength=lambda _: wave))
     session = ZemaxSession()
@@ -87,11 +88,11 @@ def make_session():
 
 
 class LensWorkflowTests(unittest.TestCase):
-    def command(self, *args):
+    def command(self, *args, expected_status=0):
         output = io.StringIO()
         with redirect_stdout(output), redirect_stderr(output):
             status = main([str(arg) for arg in args])
-        self.assertEqual(status, 0, output.getvalue())
+        self.assertEqual(status, expected_status, output.getvalue())
         return output.getvalue()
 
     def test_inspect_and_compare_manual_changes_with_an_inserted_surface(self):
@@ -234,3 +235,120 @@ class LensWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Configuration 2: .* geometry at surface 4"):
             _translate(system, 2, 3, 0.1)
         self.assertEqual(system.MCE.CurrentConfiguration, 1)
+
+    def test_refocus_chooses_a_shared_plane_without_trading_away_baseline_rays(self):
+        session = make_session()
+        session.oss.LDE = Editor(folded=True)
+        staged = Record(SystemID=2, LDE=deepcopy(session.lde), MCE=Configurations(), SystemData=session.system_data,
+                        update_status=Mock(), close=Mock(return_value=True))
+        session.oss.copy_system = Mock(return_value=staged)
+
+        def save(path):
+            staged.SystemFile = path
+            Path(path).write_bytes(b"refocused copy")
+
+        staged.save_as = save
+
+        def trace(view, index, pupil, wave, *, field):
+            current = view.oss.MCE.CurrentConfiguration
+            shift = -view.lde.GetSurfaceAt(index - 1).Thickness - 30.0
+            perfect = 0.75 if current == 1 else 0.25
+            spread = 0.01 + 0.1 * abs(perfect - shift)
+            vignetted = len(pupil) - 1
+            if shift == 1.0:
+                # This trial returns a deceptively small spot with the same
+                # ray count, because a different pupil sample is missing.
+                spread, vignetted = 0.001, 0
+            return [TracedRay(0, index if i == vignetted else 0, spread*x, spread*y, 0.0, 0.0, 1.0)
+                    for i, (x, y) in enumerate(pupil)]
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(ZemaxSession, "open", return_value=session), \
+                patch("system_design.focus.trace_normalized_rays", side_effect=trace):
+            work = Path(directory)
+            destination = work / "refocused.zmx"
+            self.command("refocus", "--span-mm", 1, "--steps", 5, "--pupil-grid", 3, "--output-dir", work,
+                         "--save-as", destination, "--yes")
+            self.assertEqual(destination.read_bytes(), b"refocused copy")
+            with (work / "focus_trials.csv").open(newline="", encoding="utf-8") as stream:
+                trials = list(csv.DictReader(stream))
+            chosen = next(row for row in trials if row["selected"] == "True")
+            self.assertEqual(chosen["offset_mm"], "0.5")
+            false_minimum = next(row for row in trials if row["offset_mm"] == "1.0")
+            self.assertEqual(false_minimum["lowest_pupil_pass_fraction"], "0.8")
+            self.assertEqual(false_minimum["lost_baseline_rays"], "2")
+            self.assertEqual(false_minimum["eligible"], "False")
+
+            verdict = self.command("review-analysis", work / "focus_after.csv", "--baseline", work / "focus_before.csv",
+                                   "--max-rms-increase-um", 0, "--min-pass-fraction", 0.75,
+                                   "--output", work / "assessment.csv")
+            self.assertIn("2/2 cases passed", verdict)
+        self.assertEqual(session.lde.GetSurfaceAt(3).Thickness, -30.0)
+        self.assertEqual(staged.LDE.GetSurfaceAt(3).Thickness, -30.5)
+        self.assertEqual(staged.MCE.CurrentConfiguration, 2)
+        staged.close.assert_called_once_with(saveifneeded=False)
+
+    def test_refocus_keeps_the_baseline_when_no_position_improves_it(self):
+        session = make_session()
+        staged = Record(SystemID=2, LDE=deepcopy(session.lde), MCE=Configurations(), SystemData=session.system_data,
+                        update_status=Mock(), close=Mock(return_value=True), save_as=Mock())
+        session.oss.copy_system = Mock(return_value=staged)
+        rays = [TracedRay(0, 0, x, y, 0.0, 0.0, 1.0) for x, y in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))]
+        with tempfile.TemporaryDirectory() as directory, patch.object(ZemaxSession, "open", return_value=session), \
+                patch("system_design.focus.trace_normalized_rays", return_value=rays):
+            work = Path(directory)
+            result = self.command("refocus", "--steps", 3, "--pupil-grid", 3, "--output-dir", work,
+                                  "--save-as", work / "focus.zmx", "--yes")
+            self.assertIn("starting focus is already the best", result)
+            self.assertEqual((work / "focus_after.csv").read_bytes(), (work / "focus_before.csv").read_bytes())
+        self.assertEqual(staged.LDE.GetSurfaceAt(3).Thickness, 30.0)
+        staged.save_as.assert_not_called()
+
+    def test_refocus_rejects_an_image_gap_driven_by_the_configuration_editor(self):
+        session = make_session()
+        mce = Configurations()
+        mce.NumberOfOperands = 1
+        mce.GetOperandAt = Mock(return_value=Record(Type="THIC", Param1=3))
+        staged = Record(SystemID=2, LDE=deepcopy(session.lde), MCE=mce, SystemData=session.system_data,
+                        close=Mock(return_value=True), save_as=Mock())
+        session.oss.copy_system = Mock(return_value=staged)
+        with patch.object(ZemaxSession, "open", return_value=session), patch("system_design.focus.trace_normalized_rays") as trace:
+            result = self.command("refocus", "--preview", expected_status=1)
+        self.assertIn("Surface 3 thickness is controlled by a THIC", result)
+        trace.assert_not_called()
+        staged.save_as.assert_not_called()
+
+    def test_review_checks_rms_pupil_pass_and_named_optical_path_endpoints(self):
+        baseline = dict(configuration=1, field=1, wavelength=1, field_x=0.0, field_y=0.0, wavelength_um=0.5876,
+                        spot_rms_um=5.0, valid_rays=9, vignetted_rays=1, failed_rays=0, pupil_pass_fraction=0.9,
+                        optical_path_mm=70.0, path_first_surface=1, path_last_surface=7,
+                        path_first_comment="stop", path_last_comment="image")
+        changed = dict(baseline, spot_rms_um=8.0, valid_rays=8, failed_rays=1, pupil_pass_fraction=0.8,
+                       optical_path_mm=70.1, path_last_surface=8)
+        with tempfile.TemporaryDirectory() as directory:
+            before, after, result = (Path(directory) / filename for filename in ("before.csv", "after.csv", "review.csv"))
+            write_rows(before, [baseline, dict(baseline, configuration=2)])
+            write_rows(after, [changed])
+            self.command("review-analysis", after, "--baseline", before, "--max-rms-um", 7,
+                         "--min-pass-fraction", 0.9, "--max-rms-increase-um", 2, "--max-opl-change-mm", 0.05,
+                         "--output", result, expected_status=1)
+            with result.open(newline="", encoding="utf-8") as stream:
+                regression, missing = list(csv.DictReader(stream))
+        self.assertIn("RMS spot exceeds limit", regression["issues"])
+        self.assertIn("pupil pass fraction below limit", regression["issues"])
+        self.assertIn("absolute OPL change exceeds limit", regression["issues"])
+        self.assertAlmostEqual(float(regression["delta_optical_path_mm"]), 0.1)
+        self.assertEqual(regression["delta_rms_um"], "3.0")
+        self.assertEqual(missing["issues"], "case missing from current report")
+
+    def test_review_does_not_pair_measurements_taken_at_different_fields(self):
+        row = dict(configuration=1, field=1, wavelength=1, field_x=0.0, field_y=0.0, wavelength_um=0.5876,
+                   spot_rms_um=5.0, valid_rays=5, vignetted_rays=0, failed_rays=0, pupil_pass_fraction=1.0)
+        with tempfile.TemporaryDirectory() as directory:
+            before, after, result = (Path(directory) / filename for filename in ("before.csv", "after.csv", "review.csv"))
+            write_rows(before, [row])
+            write_rows(after, [dict(row, field_y=2.0, spot_rms_um=1.0)])
+            self.command("review-analysis", after, "--baseline", before, "--output", result, expected_status=1)
+            with result.open(newline="", encoding="utf-8") as stream:
+                verdict = next(csv.DictReader(stream))
+        self.assertEqual(verdict["issues"], "field coordinates or wavelength differ")
+        self.assertEqual(verdict["delta_rms_um"], "")

@@ -258,7 +258,15 @@ def _parser() -> argparse.ArgumentParser:
     move.add_argument("--first", required=True, help="First moved surface number or comment.")
     move.add_argument("--last", required=True, help="Last moved surface number or comment.")
     move.add_argument("--offset-mm", required=True, type=float, help="Axial displacement in mm, positive along the beam.")
-    for command in (mirror, move):
+
+    focus = commands.add_parser("refocus", help="Find a shared image-plane position for the open sequential lens.")
+    focus.add_argument("--span-mm", type=float, default=1.0, help="Search this far on each side (default: 1 mm).")
+    focus.add_argument("--steps", type=int, default=9, help="Odd number of sampled focus positions (default: 9).")
+    focus.add_argument("--min-pass-fraction", type=float, default=0.0,
+                       help="Minimum sampled pupil pass fraction per case, between 0 and 1.")
+    focus.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "refocus",
+                       help="Trial and before/after CSV folder (default: output/refocus).")
+    for command in (mirror, move, focus):
         command.add_argument("--save-as", type=Path, help="New .zmx or .zos file for the staged copy.")
         confirmation = command.add_mutually_exclusive_group()
         confirmation.add_argument("--preview", action="store_true", help="Check and discard the staged edit.")
@@ -316,6 +324,16 @@ def _parser() -> argparse.ArgumentParser:
     analyze.add_argument("--diffraction", action="store_true", help="Export native FFT MTF, PSF and wavefront data.")
     analyze.add_argument("--output-dir", type=Path, help="Report folder (default: output/analysis/<design>).")
 
+    review = commands.add_parser("review-analysis", help="Compare ray reports and check optical limits offline.")
+    review.add_argument("current", type=Path, help="Current ray measurement CSV from analyze, diagnose or refocus.")
+    review.add_argument("--baseline", type=Path, help="Baseline ray measurement CSV for before/after comparison.")
+    review.add_argument("--max-rms-um", type=float, help="Maximum geometric RMS spot radius per case in µm.")
+    review.add_argument("--min-pass-fraction", type=float, help="Minimum geometric pupil pass fraction per case (0–1).")
+    review.add_argument("--max-rms-increase-um", type=float, help="Maximum RMS radius increase from the baseline in µm.")
+    review.add_argument("--max-opl-change-mm", type=float, help="Maximum absolute change in chief-ray OPL in mm.")
+    review.add_argument("--output", type=Path, default=PROJECT_ROOT / "output" / "analysis_review.csv",
+                        help="Pass/fail and differences CSV (default: output/analysis_review.csv).")
+
     sweep = commands.add_parser("sweep-relay", help="Rank the 4f relay's alignment sensitivities.")
     sweep.add_argument("--spacing-mm", type=float, default=DEFAULT_SPANS["spacing"],
                        help="Lens 2 axial span (default: ±%(default)g mm).")
@@ -329,7 +347,7 @@ def _parser() -> argparse.ArgumentParser:
     sweep.add_argument("--plan", action="store_true", help="Print the sweep cases offline.")
     sweep.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "output" / "relay_sensitivity",
                        help="Report folder (default: output/relay_sensitivity).")
-    for command in (analyze, sweep, diagnose):
+    for command in (analyze, sweep, diagnose, focus):
         command.add_argument("--pupil-grid", type=int, default=11, help="Odd pupil grid width (default: 11).")
 
     return parser
@@ -360,6 +378,13 @@ def main(argv: list[str] | None = None) -> int:
             return move_axial(args.first, args.last, args.offset_mm, ask_first=not args.yes,
                               save_as=args.save_as, preview_only=args.preview, debug=args.debug)
 
+        if args.command == "refocus":
+            from system_design.focus import refocus
+
+            return refocus(span_mm=args.span_mm, steps=args.steps, samples_across=args.pupil_grid,
+                           min_pass_fraction=args.min_pass_fraction, output=args.output_dir,
+                           ask_first=not args.yes, save_as=args.save_as, preview_only=args.preview, debug=args.debug)
+
         if args.command == "inspect":
             return _inspect(args)
 
@@ -386,6 +411,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command in ("analyze", "analyse"):
             return _analyze(args)
+
+        if args.command == "review-analysis":
+            from system_design.review import AnalysisLimits, review_analysis
+
+            limits = AnalysisLimits(max_rms_um=args.max_rms_um, min_pass_fraction=args.min_pass_fraction,
+                                    max_rms_increase_um=args.max_rms_increase_um,
+                                    max_opl_change_mm=args.max_opl_change_mm)
+            return review_analysis(args.current, args.output, baseline=args.baseline, limits=limits)
 
         if args.command == "sweep-relay":
             from my_designs._relay_sensitivity import sweep

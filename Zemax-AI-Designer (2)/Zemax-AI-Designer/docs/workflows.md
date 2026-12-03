@@ -151,6 +151,58 @@ edit. `system_design.inspection` provides `capture_snapshot()` and
 `compare_snapshots()`, and `system_design.diagnostics` provides
 `export_diagnostics()` for an existing Zemax session.
 
+## Refocus an open lens
+
+1. Open `reference_models/relay_4f.zmx` in OpticStudio and save a working
+   copy. To give the search a defocused starting point, add **0.5 mm** to
+   the **Thickness** of the surface commented **lens 2 (f=40) back**.
+2. Enable **Programming → Interactive Extension** and run `my_focus.py` in
+   PyCharm. It previews a search over ±1 mm in nine steps.
+3. Open `output/refocus/focus_trials.csv`. The selected row shows the shift
+   along the beam and the worst RMS spot radius. Open `focus_before.csv`
+   and `focus_after.csv` in that folder to see each field, wavelength and
+   configuration.
+4. To save the selected focus, set `PREVIEW_ONLY = False` in `my_focus.py`.
+   Enable Interactive Extension again, rerun the file, and enter `y` to
+   save `output/refocused.zmx`. Open that copy in OpticStudio. Set
+   `SAVE_AS` to a new filename for later runs.
+
+The tool adjusts the shared thickness immediately before the image plane.
+It ranks positions by the largest geometric RMS spot radius across all
+fields, wavelengths and configurations. Every normalized pupil sample
+that reached the image at baseline must also reach it at the selected
+position. If the baseline already has the best sampled focus, the preview
+reports a zero shift. An afocal lens or an image-space gap driven by a solve
+or configuration operand needs a different focus workflow.
+
+Use `SPAN_MM`, `STEPS` and `PUPIL_GRID` at the top of `my_focus.py` to change
+the search. The same tool runs from the project terminal.
+
+```powershell
+python -m system_design refocus --span-mm 1 --steps 9 --preview
+```
+
+## Compare results against optical requirements
+
+```powershell
+python -m system_design review-analysis output/refocus/focus_after.csv --baseline output/refocus/focus_before.csv
+```
+
+`review-analysis` runs offline. It pairs cases by configuration, field and
+wavelength, checks their field coordinates and pupil sampling, and writes
+`output/analysis_review.csv` with before/after values and pass or fail
+reasons. A missing case or incompatible field, wavelength, pupil grid
+or recorded mirror pose is flagged in the CSV. A worst-case improvement
+can still leave an individual field worse, so the report includes every
+matched case.
+
+Use ray CSVs from `analyze`, `diagnose` or `refocus`. Set your optical limits
+with `--max-rms-um` and `--min-pass-fraction`. With a baseline, you can use
+`--max-rms-increase-um` to limit per-case spot degradation. For two
+`analyze` reports with matching path endpoints, `--max-opl-change-mm`
+limits the absolute chief-ray OPL change. A failed review exits with
+code 1 and still writes the case-by-case CSV.
+
 ## Check the spot and optical path
 
 ```powershell

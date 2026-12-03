@@ -22,6 +22,12 @@ from system_design.configurations import (
 from system_design.geometry import lens_scale
 from system_design.session import ZemaxSession, find_surface
 
+CASE_COLUMNS = ("configuration", "field", "wavelength")
+
+
+def case_key(row: dict) -> tuple[int, int, int]:
+    return row["configuration"], row["field"], row["wavelength"]
+
 
 def pupil_grid(samples_across: int) -> list[tuple[float, float]]:
     """Equal-weight points on a square grid clipped to the unit pupil."""
@@ -79,6 +85,7 @@ def chief_path(session: ZemaxSession, first: int, last: int, wave: int,
 def trace_cases(session: ZemaxSession, field_number=None, wave_number=None):
     """Yield report coordinates and normalized ray coordinates for the active configuration."""
     fields = _normalized_fields(session)
+    field_type = str(session.system_data.Fields.GetFieldType())
     wavelengths = session.system_data.Wavelengths
     n_waves = int(wavelengths.NumberOfWavelengths)
     if field_number is not None and not 1 <= field_number <= len(fields):
@@ -92,7 +99,7 @@ def trace_cases(session: ZemaxSession, field_number=None, wave_number=None):
         for wave in waves:
             yield {
                 "configuration": int(session.oss.MCE.CurrentConfiguration),
-                "field": number, "field_x": x, "field_y": y,
+                "field": number, "field_type": field_type, "field_x": x, "field_y": y,
                 "wavelength": wave, "wavelength_um": float(wavelengths.GetWavelength(wave).Wavelength),
             }, (hx, hy)
 
@@ -113,17 +120,21 @@ def measure_spots(
             raise ValueError("Select a first path surface ahead of the last, starting at surface 1 or later.")
         if end == image and bool(getattr(session.system_data.Aperture, "AfocalImageSpace", False)):
             raise ValueError("For an afocal system, end the path before the image surface.")
+        path_labels = {
+            "path_first_comment": str(session.lde.GetSurfaceAt(start).Comment or ""),
+            "path_last_comment": str(session.lde.GetSurfaceAt(end).Comment or ""),
+        }
     pupil = pupil_grid(samples_across)
     rows = []
     for case, field in trace_cases(session, field_number, wave_number):
         wave = case["wavelength"]
         rays = trace_normalized_rays(session, image, pupil, wave, field=field)
-        result = dict(case, **spot_statistics(rays, scale))
+        result = dict(case, pupil_grid=samples_across, **spot_statistics(rays, scale))
         if path is not None:
             chief = rays[0] if end == image else trace_normalized_rays(
                 session, end, [(0.0, 0.0)], wave, field=field)[0]
             length, opl = chief_path(session, start, end, wave, field, scale) if chief.valid else (None, None)
-            result.update(path_first_surface=start, path_last_surface=end, geometric_path_mm=length,
+            result.update(path_first_surface=start, path_last_surface=end, **path_labels, geometric_path_mm=length,
                           optical_path_mm=opl, chief_valid=chief.valid, chief_error_code=chief.error_code,
                           chief_vignetted_at=chief.vignetted_at,
                           chief_x_mm=chief.x * scale if chief.valid else None,

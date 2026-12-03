@@ -407,6 +407,7 @@ def _save_copy(session: ZemaxSession, staged, output: Path) -> None:
 
 def _stage_edit(edit, *, ask_first: bool, save_as, preview_only: bool,
                 base_configuration: int | None, debug: bool) -> int:
+    """Run an edit on a staged session. A False result skips saving."""
     try:
         requested = resolve_save_path(save_as)
         print("Connecting to OpticStudio (Programming > Interactive Extension must say 'Waiting')...")
@@ -423,16 +424,16 @@ def _stage_edit(edit, *, ask_first: bool, save_as, preview_only: bool,
 
             print(f"Connected to: {model.name}")
             base = int(session.oss.MCE.CurrentConfiguration) if base_configuration is None else base_configuration
-            with session.copy_system() as staged:
-                select_configuration(staged.MCE, base)
-                edit(staged)
-                if preview_only:
+            with session.staged_session() as view:
+                select_configuration(view.oss.MCE, base)
+                result = edit(view)
+                if preview_only or result is False:
                     return 0
                 print(f"\nDestination: {output}")
                 if ask_first and not _confirm():
                     print("Cancelled.")
                     return 0
-                _save_copy(session, staged, output)
+                _save_copy(session, view.oss, output)
                 print(f"Saved edited copy to {output}. Open it in OpticStudio to inspect the layout.")
         return 0
     except Exception as exc:
@@ -482,6 +483,6 @@ def apply(placements, *, ask_first: bool = True, save_as=None, preview_only: boo
     if not placements:
         print("Nothing to do. Add place(...) lines to EDITS in my_interrupt.py.")
         return 0
-    return _stage_edit(lambda staged: _apply_placements(staged, placements), ask_first=ask_first,
+    return _stage_edit(lambda view: _apply_placements(view.oss, placements), ask_first=ask_first,
                        save_as=save_as, preview_only=preview_only, base_configuration=base_configuration,
                        debug=debug)

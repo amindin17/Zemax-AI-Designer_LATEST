@@ -5,7 +5,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from system_design.configurations import is_coordinate_break, preserve_configuration, select_configuration, travel_sign
+from system_design.configurations import (
+    editable_thickness,
+    is_coordinate_break,
+    preserve_configuration,
+    require_shared_thickness,
+    select_configuration,
+    travel_sign,
+)
 from system_design.geometry import SurfaceFrame, surface_frame
 from system_design.interrupt import INFINITE, _stage_edit
 from system_design.session import find_surface
@@ -42,9 +49,7 @@ def _new_gaps(lde, first: int, last: int, offset: float, configuration: int) -> 
         air = ("", "AIR", "MIRROR") if index == first - 1 else ("", "AIR")
         if str(row.Material).strip().upper() not in air:
             raise ValueError(f"Configuration {configuration}: surface {index} must be followed by air.")
-        if str(row.ThicknessCell.Solve) not in ("Fixed", "Variable", "None", "None_"):
-            raise ValueError(f"Configuration {configuration}: surface {index} thickness is controlled by a solve.")
-        gap = direction * float(row.Thickness)
+        gap = direction * editable_thickness(row, index, configuration)
         if not 0 <= gap < INFINITE:
             raise ValueError(f"Configuration {configuration}: surface {index} needs a finite, forward air gap.")
         if gap + delta < -POSITION_TOLERANCE_MM:
@@ -80,10 +85,7 @@ def _translate(staged, first, last, offset_mm) -> None:
     first, last = find_surface(lde, first), find_surface(lde, last)
     if first > last or last == int(lde.NumberOfSurfaces) - 1:
         raise ValueError("Select a surface range in light-path order, ending before the image.")
-    for i in range(1, int(mce.NumberOfOperands) + 1):
-        operand = mce.GetOperandAt(i)
-        if str(operand.Type) == "THIC" and int(operand.Param1) in (first - 1, last):
-            raise ValueError(f"Surface {operand.Param1} thickness is controlled by a THIC configuration operand.")
+    require_shared_thickness(mce, first - 1, last)
 
     cases = {}
     with preserve_configuration(mce):
@@ -119,5 +121,5 @@ def _translate(staged, first, last, offset_mm) -> None:
 def move_axial(first, last, offset_mm: float, *, ask_first: bool = True, save_as=None,
                preview_only: bool = False, debug: bool = False) -> int:
     """Translate an air-spaced group along local Z and preserve the rest of the layout."""
-    return _stage_edit(lambda staged: _translate(staged, first, last, offset_mm), ask_first=ask_first,
+    return _stage_edit(lambda view: _translate(view.oss, first, last, offset_mm), ask_first=ask_first,
                        save_as=save_as, preview_only=preview_only, base_configuration=None, debug=debug)

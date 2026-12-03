@@ -37,6 +37,21 @@ def is_coordinate_break(row) -> bool:
     return "coordinate" in str(row.TypeName).lower()
 
 
+def require_shared_thickness(mce, *surfaces: int) -> None:
+    """Check that selected thicknesses are shared by all configurations."""
+    for index in range(1, int(mce.NumberOfOperands) + 1):
+        operand = mce.GetOperandAt(index)
+        if str(operand.Type) == "THIC" and int(operand.Param1) in surfaces:
+            raise ValueError(f"Surface {operand.Param1} thickness is controlled by a THIC configuration operand.")
+
+
+def editable_thickness(row, surface: int, configuration: int) -> float:
+    """Read a thickness that accepts a direct change to its value."""
+    if str(row.ThicknessCell.Solve) not in ("Fixed", "Variable", "None", "None_"):
+        raise ValueError(f"Configuration {configuration}: surface {surface} thickness is controlled by a solve.")
+    return float(row.Thickness)
+
+
 def _is_ignored(row) -> bool:
     return bool(getattr(getattr(row, "TypeData", None), "IgnoreSurface", False))
 
